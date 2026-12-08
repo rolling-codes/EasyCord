@@ -6,14 +6,34 @@ import shlex
 import sys
 import warnings
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from starter_helpers import EXPECTED_REPLIES, run_command, run_python, starter_env
 
 from easycord.cli import _module_name, _write_new_project
+from easycord import cli
 
 # pytest's default collection patterns for test files: test_*.py and *_test.py.
 _PYTEST_COLLECT_PATTERN = re.compile(r"^test_.*|.*_test$")
+
+
+def test_unknown_template_is_rejected_before_writing_files(tmp_path):
+    project = tmp_path / "starter"
+    with pytest.raises(SystemExit, match="Unknown project template: unsupported"):
+        _write_new_project(project, "starter", template="unsupported")
+    assert not project.exists()
+
+
+def test_windows_next_step_escapes_spaces_and_apostrophes(tmp_path, monkeypatch, capsys):
+    # Replace only the CLI's platform view, leaving pathlib on the host platform.
+    monkeypatch.setattr(cli, "os", SimpleNamespace(name="nt"))
+    project = tmp_path / "friend's bot"
+    assert cli.main(["new", str(project), "--template", "minimal"]) == 0
+    output = capsys.readouterr().out
+    assert "  # PowerShell" in output
+    assert "  cd '" + str(project).replace("'", "''") + "'" in output
+    assert (project / "bot.py").is_file()
 
 
 @pytest.mark.parametrize("template", ["minimal", "plugin", "community", "ai", "database"])

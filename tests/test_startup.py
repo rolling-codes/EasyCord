@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import os
+import sys
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
 from easycord import Bot, MemoryDatabase, run_bot
+from easycord import startup
 from easycord.startup import _lock_data_dir
 from easycord.testing import invoke
 
@@ -139,3 +142,33 @@ def test_startup_holds_lock_during_launch_and_releases_it_on_exit(tmp_path, outc
     # A new launch must acquire storage after either a clean stop or a failure.
     with _lock_data_dir(data_dir):
         pass
+
+
+@pytest.mark.parametrize("occupied", [False, True])
+def test_windows_lock_protocol_and_handle_cleanup(tmp_path, monkeypatch, occupied):
+    """Exercise the Windows API contract with a real file and a fake CRT boundary."""
+    descriptors = []
+
+    def locking(fd, mode, size):
+        assert mode == 1
+        assert size == 1
+        assert os.fstat(fd).st_size == 0
+        descriptors.append(fd)
+        if occupied:
+            raise OSError("lock is occupied")
+
+    monkeypatch.setattr(startup, "os", SimpleNamespace(
+        name="nt", makedirs=os.makedirs, path=os.path,
+    ))
+    monkeypatch.setitem(sys.modules, "msvcrt", SimpleNamespace(LK_NBLCK=1, locking=locking))
+    data_dir = str(tmp_path / "live")
+    if occupied:
+        with pytest.raises(SystemExit, match="Another live bot"):
+            with _lock_data_dir(data_dir):
+                pytest.fail("An occupied lock must not be acquired")
+    else:
+        with _lock_data_dir(data_dir) as handle:
+            assert descriptors == [handle.fileno()]
+    assert len(descriptors) == 1
+    with pytest.raises(OSError):
+        os.fstat(descriptors[0])

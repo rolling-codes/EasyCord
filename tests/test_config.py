@@ -1,11 +1,12 @@
 """Tests for BotConfig and config-driven bot startup."""
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from easycord import Bot, BotConfig, MemoryDatabase, SQLiteDatabase
+from easycord import Bot, BotConfig, MemoryDatabase, Plugin, SQLiteDatabase, task
 
 
 def test_from_env_reads_known_fields_and_extra(monkeypatch) -> None:
@@ -219,6 +220,41 @@ async def test_setup_hook_does_not_publish_commands_when_plugin_on_load_fails() 
         bot.tree.sync.assert_not_awaited()
     finally:
         await bot.close()
+
+
+async def test_setup_hook_loads_plugins_and_starts_tasks_before_publication() -> None:
+    events = []
+    task_ran = asyncio.Event()
+
+    class ReadyPlugin(Plugin):
+        async def on_load(self):
+            events.append("loaded")
+
+        @task(seconds=60)
+        async def heartbeat(self):
+            task_ran.set()
+
+    bot = Bot(db_backend="memory", sync_guild_id=555)
+    plugin = ReadyPlugin()
+    bot.add_plugin(plugin)
+    bot.hooks.register("on_plugin_load", lambda plugin_name: events.append(plugin_name))
+
+    async def publish(**kwargs):
+        assert events == ["loaded", plugin.name]
+        assert bot._task_handles[id(plugin)]
+        assert kwargs["guild"].id == 555
+        events.append("published")
+        return []
+
+    bot.tree.sync = AsyncMock(side_effect=publish)
+    try:
+        await bot.setup_hook()
+        bot.tree.sync.assert_awaited_once()
+        await asyncio.wait_for(task_ran.wait(), timeout=1)
+        assert events == ["loaded", plugin.name, "published"]
+    finally:
+        await bot.close()
+    assert not bot._task_handles
 
 
 def test_data_dir_lock_blocks_a_second_live_instance(tmp_path) -> None:
