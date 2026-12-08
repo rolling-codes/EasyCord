@@ -45,6 +45,12 @@ locking, and failure behavior. Similar names alone were not a reason to merge.
 | Apply middleware defaults | `SecurityManager.apply` supports either a bot or composer and returns that same target. The composer-specific method remains a compatibility delegate. Middleware order is unchanged. |
 | Change roles in bulk | `ContextHelpers.bulk_role_update` shares lookup and per-user result handling. Existing add/remove methods delegate; timeout operations remain separate because their timing and failure contracts differ. |
 | Resolve locales | Shared locale expansion and catalog lookup retain fallback ordering, empty translations, and locale-specific plural behavior. |
+| Generate scaffolds | Project and plugin creation share existing name normalization and identical plugin/test templates. CLI-specific keyword/warning policy, generated files, failure timing, and overwrite rules stay intact. |
+| Assemble modal fields | A field's config is constructed once, then copied per send so a receiver cannot alter later sends. Duplicate field ordering and omitted optional values are preserved. |
+| Move a member | Disconnect and channel moves resolve their target first, then use one member-edit call with unchanged cache lookup, validation, and reason forwarding. |
+| Construct styled cards | The base embed card owns fallback construction; style subclasses supply their default colors. Other embed APIs remain separate where styling and return contracts differ. |
+| Resolve reaction-role targets | One resolver handles repeated event lookups, with the add-only missing-role warning explicit. Role actions and their success/error logging stay separate. |
+| Report translation drift | Missing and orphaned keys share preview assembly, preserving message order, truncation, and plural labels. Security validators with different contracts remain separate. |
 
 Bot authors can initialize and check settings in one call:
 
@@ -64,16 +70,16 @@ advertising claims are not counted as production deduplication savings.
 
 | Production metric | Bug-fixed baseline | Final source | Change |
 |---|---:|---:|---:|
-| Physical lines | 24,772 | 24,649 | -123 |
-| Source lines, excluding comments/docstrings/blanks | 17,409 | 17,263 | -146 |
-| Logical lines | 13,428 | 13,298 | -130 |
-| Radon callable decision complexity, sum of CC minus one | 2,553 | 2,505 | -48 |
-| Closure-inclusive decision complexity | 2,739 | 2,695 | -44 |
+| Physical lines | 24,772 | 24,611 | -161 |
+| Source lines, excluding comments/docstrings/blanks | 17,409 | 17,222 | -187 |
+| Logical lines | 13,428 | 13,278 | -150 |
+| Radon callable decision complexity, sum of CC minus one | 2,553 | 2,488 | -65 |
+| Closure-inclusive decision complexity | 2,739 | 2,678 | -61 |
 | Highest callable complexity | 42 | 42 | unchanged |
 
 Compared with the original main branch before both the fixes and simplification,
-the complete production change is **29 fewer physical lines, 89 fewer source
-lines, and 37 fewer logical lines**. The test suite grows to verify behavior;
+the complete production change is **67 fewer physical lines, 130 fewer source
+lines, and 57 fewer logical lines**. The test suite grows to verify behavior;
 that growth is reported separately from production size.
 
 An initial timer extraction increased production size by 20 lines and was
@@ -89,7 +95,7 @@ keyword while supporting a composer. The additive operations are
 
 ## Validation and limits
 
-- Full local Linux/Python 3.12 suite: **2,180 passed**, no skipped tests.
+- Full local Linux/Python 3.12 suite: **2,285 passed**, no skipped tests.
 - Critical Ruff, release metadata, plugin test-count thresholds, and whitespace
   checks pass.
 - New behavioral parity checks cover all nine provider adapters, public command

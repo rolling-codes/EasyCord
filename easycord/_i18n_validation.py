@@ -59,14 +59,13 @@ class TranslationValidationReport:
                 f"{status} {locale}: {result['coverage']:.1%} coverage "
                 f"({result['total_missing']} missing)"
             )
-            if result["missing_keys"]:
-                lines.append(
-                    f"  Missing: {', '.join(result['missing_keys'][:3])}"
-                    f"{'...' if len(result['missing_keys']) > 3 else ''}"
-                )
-            if result["orphaned_keys"]:
-                lines.append(
-                    f"  Orphaned: {', '.join(result['orphaned_keys'][:3])}"
-                    f"{'...' if len(result['orphaned_keys']) > 3 else ''}"
-                )
+            for label, keys in (
+                ("Missing", result["missing_keys"]),
+                ("Orphaned", result["orphaned_keys"]),
+            ):
+                if keys:
+                    lines.append(
+                        f"  {label}: {', '.join(keys[:3])}"
+                        f"{'...' if len(keys) > 3 else ''}"
+                    )
         return "\n".join(lines)

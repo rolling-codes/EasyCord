@@ -507,13 +507,10 @@ def _manifest_json(manifest: PluginManifest) -> str:
     return json.dumps(manifest.to_dict(), indent=2, sort_keys=True) + "\n"
 
 
-def _in_project_files(options: PluginScaffoldOptions) -> tuple[dict[str, str], PluginManifest]:
-    mod = module_name(options.name)
-    cls = class_name(options.name)
-    manifest = _manifest_for(options, f"plugins.{mod}", cls)
-    files = {
-        "plugins/__init__.py": "",
-        f"plugins/{mod}.py": f'''\
+def _plugin_source(manifest: PluginManifest) -> str:
+    """Return the manifest-backed plugin source shared by both scaffold modes."""
+    cls = manifest.class_name
+    return f'''\
             from easycord import Plugin, slash
 
 
@@ -526,13 +523,16 @@ def _in_project_files(options: PluginScaffoldOptions) -> tuple[dict[str, str], P
                 @slash(description="Say hello")
                 async def hello(self, ctx):
                     await ctx.respond(f"Hello, {{ctx.user.display_name}}!")
-            ''',
-        f"plugins/{mod}.easycord-plugin.json": _manifest_json(manifest),
-        f"tests/test_{mod}.py": f'''\
+            '''
+
+
+def _plugin_test_source(mod: str, cls: str, import_target: str) -> str:
+    """Return the offline hello test for a scaffolded plugin import target."""
+    return f'''\
             from easycord import Bot
             from easycord.testing import invoke
 
-            from plugins.{mod} import {cls}
+            from {import_target} import {cls}
 
 
             async def test_{mod}_hello_command():
@@ -543,7 +543,18 @@ def _in_project_files(options: PluginScaffoldOptions) -> tuple[dict[str, str], P
                     ctx.assert_contains("Hello")
                 finally:
                     await bot.close()
-            ''',
+            '''
+
+
+def _in_project_files(options: PluginScaffoldOptions) -> tuple[dict[str, str], PluginManifest]:
+    mod = module_name(options.name)
+    cls = class_name(options.name)
+    manifest = _manifest_for(options, f"plugins.{mod}", cls)
+    files = {
+        "plugins/__init__.py": "",
+        f"plugins/{mod}.py": _plugin_source(manifest),
+        f"plugins/{mod}.easycord-plugin.json": _manifest_json(manifest),
+        f"tests/test_{mod}.py": _plugin_test_source(mod, cls, f"plugins.{mod}"),
     }
     return files, manifest
 
@@ -582,36 +593,8 @@ def _package_files(options: PluginScaffoldOptions) -> tuple[dict[str, str], Plug
             asyncio_mode = "auto"
             ''',
         f"{pkg}/__init__.py": f"from .plugin import {cls}\n\n__all__ = [\"{cls}\"]\n",
-        f"{pkg}/plugin.py": f'''\
-            from easycord import Plugin, slash
-
-
-            class {cls}(Plugin):
-                name = "{manifest.name}"
-                version = "{manifest.version}"
-                author = "{manifest.author}"
-                description = "{manifest.description}"
-
-                @slash(description="Say hello")
-                async def hello(self, ctx):
-                    await ctx.respond(f"Hello, {{ctx.user.display_name}}!")
-            ''',
+        f"{pkg}/plugin.py": _plugin_source(manifest),
         f"{pkg}/easycord-plugin.json": _manifest_json(manifest),
-        f"tests/test_{mod}.py": f'''\
-            from easycord import Bot
-            from easycord.testing import invoke
-
-            from {pkg} import {cls}
-
-
-            async def test_{mod}_hello_command():
-                bot = Bot(auto_sync=False, db_backend="memory")
-                try:
-                    bot.add_plugin({cls}())
-                    ctx = await invoke(bot, "hello")
-                    ctx.assert_contains("Hello")
-                finally:
-                    await bot.close()
-            ''',
+        f"tests/test_{mod}.py": _plugin_test_source(mod, cls, pkg),
     }
     return files, manifest
