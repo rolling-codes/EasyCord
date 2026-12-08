@@ -13,7 +13,7 @@ if TYPE_CHECKING:
 
 
 def _lock_data_dir(data_dir: str):
-    """Hold an OS lock on ``data_dir`` for this process's lifetime.
+    """Hold an OS lock on ``data_dir`` until the returned handle is closed.
 
     Two live bots sharing one ``data_dir`` both sync their full command tree to
     the same test guild (last write wins) and both read-modify-write the same
@@ -58,16 +58,21 @@ def run_bot(factory: Callable[..., Bot], *, data_dir: str = ".easycord/live") ->
         )
     if not 0 < config.guild_id < 2**64:
         raise SystemExit("DISCORD_GUILD_ID must be a positive Discord server ID below 2**64.")
+    lock = None
     try:
-        _lock = _lock_data_dir(data_dir)  # held until the process exits
-        bot = config.build_bot(bot_factory=factory, data_dir=data_dir)
-    except (OSError, sqlite3.Error):
-        raise SystemExit(
-            "Could not open bot storage. Check EASYCORD_DB_PATH and plugin data "
-            "directory permissions."
-        ) from None
-    if config.auto_sync:
-        print(f"Starting bot; commands will sync to test server {config.guild_id}.")
-    else:
-        print("Starting bot with command sync disabled (EASYCORD_AUTO_SYNC=false).")
-    bot.run(config.token)
+        try:
+            lock = _lock_data_dir(data_dir)
+            bot = config.build_bot(bot_factory=factory, data_dir=data_dir)
+        except (OSError, sqlite3.Error):
+            raise SystemExit(
+                "Could not open bot storage. Check EASYCORD_DB_PATH and plugin data "
+                "directory permissions."
+            ) from None
+        if config.auto_sync:
+            print(f"Starting bot; commands will sync to test server {config.guild_id}.")
+        else:
+            print("Starting bot with command sync disabled (EASYCORD_AUTO_SYNC=false).")
+        bot.run(config.token)
+    finally:
+        if lock is not None:
+            lock.close()

@@ -231,7 +231,8 @@ def test_data_dir_lock_blocks_a_second_live_instance(tmp_path) -> None:
     held = _lock_data_dir(data_dir)
     try:
         with pytest.raises(SystemExit, match="Another live bot"):
-            _lock_data_dir(data_dir)
+            with _lock_data_dir(data_dir):
+                pass
     finally:
         held.close()
     # Lock released — a fresh launch against the same dir now succeeds.

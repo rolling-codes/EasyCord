@@ -104,3 +104,38 @@ def test_startup_preserves_lock_contention_diagnostic(tmp_path):
         with pytest.raises(SystemExit, match="Another live bot"):
             run_bot(factory, data_dir=data_dir)
     factory.assert_not_called()
+
+
+@pytest.mark.parametrize("outcome", ["success", "factory_failure", "launch_failure"])
+def test_startup_holds_lock_during_launch_and_releases_it_on_exit(tmp_path, outcome):
+    data_dir = str(tmp_path / "live")
+    app = MagicMock()
+
+    def factory(**options):
+        if outcome == "factory_failure":
+            raise RuntimeError("factory failed")
+        return app
+
+    def launch(token):
+        with pytest.raises(SystemExit, match="Another live bot"):
+            with _lock_data_dir(data_dir):
+                pass
+        if outcome == "launch_failure":
+            raise OSError("Discord connection failed")
+
+    app.run.side_effect = launch
+    if outcome == "success":
+        run_bot(factory, data_dir=data_dir)
+        app.run.assert_called_once_with("offline-test-token")
+    elif outcome == "factory_failure":
+        with pytest.raises(RuntimeError, match="factory failed"):
+            run_bot(factory, data_dir=data_dir)
+        app.run.assert_not_called()
+    else:
+        with pytest.raises(OSError, match="Discord connection failed"):
+            run_bot(factory, data_dir=data_dir)
+        app.run.assert_called_once_with("offline-test-token")
+
+    # A new launch must acquire storage after either a clean stop or a failure.
+    with _lock_data_dir(data_dir):
+        pass
