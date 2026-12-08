@@ -19,8 +19,10 @@ async def test_legacy_default_wrappers_preserve_empty_section_behavior(tmp_path:
             config.set_other("config", existing)
         await store.save(config)
         defaults = {"nested": ["default"]}
-        args = (1, directory, defaults) if wrapper is ConfigHelpers.load_or_default else (1, directory, "config", defaults)
-        result = await wrapper(*args)
+        if wrapper is ConfigHelpers.load_or_default:
+            result = await ConfigHelpers.load_or_default(1, directory, defaults)
+        else:
+            result = await ConfigHelpers.get_or_create(1, directory, "config", defaults)
         assert result == (existing or defaults)
         assert (await ServerConfigStore(directory).load(1)).get_other("config") == result
         if not existing:

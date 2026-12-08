@@ -206,7 +206,7 @@ def _schedule_guild_timer(
                 await asyncio.sleep(seconds)
             await callback(guild_id, item_id)
         except asyncio.CancelledError:
-            pass
+            return
         except Exception:
             if error_log is None:
                 raise

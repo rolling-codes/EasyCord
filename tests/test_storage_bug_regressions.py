@@ -82,10 +82,8 @@ async def test_cancelled_sqlite_writer_keeps_connection_serialized(tmp_path: Pat
         second = asyncio.create_task(db.set(123, "second", 2))
         # Give the second writer an opportunity to run while the cancelled
         # worker still holds the previously read guild payload.
-        try:
+        with pytest.raises(asyncio.TimeoutError):
             await asyncio.wait_for(asyncio.shield(second), 0.1)
-        except asyncio.TimeoutError:
-            pass
         resume.set()
         assert await asyncio.to_thread(finished.wait, 5)
         await second
@@ -127,10 +125,8 @@ async def test_sqlite_handles_preserve_each_others_keys(tmp_path: Path, operatio
     try:
         assert await asyncio.to_thread(fetched.wait, 5)
         second = asyncio.create_task(second_db.set(123, "second", 2))
-        try:
+        with pytest.raises(asyncio.TimeoutError):
             await asyncio.wait_for(asyncio.shield(second), 0.1)
-        except asyncio.TimeoutError:
-            pass
         resume.set()
         await asyncio.gather(first, second)
     finally:
