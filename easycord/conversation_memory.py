@@ -94,6 +94,7 @@ class Conversation:
 
     def to_messages(self) -> list[dict]:
         """Convert to message format for providers."""
+        self._cleanup()
         return [
             {
                 "role": t.role,

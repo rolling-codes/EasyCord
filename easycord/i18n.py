@@ -26,9 +26,9 @@ class LocalizationManager:
     """Store and resolve string templates by locale.
 
     The manager keeps a dictionary of catalogs keyed by locale string. A lookup
-    checks the interaction locale first, then the guild locale, then the
-    configured default locale, and finally a simple language-only fallback
-    (for example ``pt-BR`` → ``pt``).
+    checks the interaction locale first, then the guild locale, the optional
+    detected system locale, and the configured default locale. Each locale
+    also gets a language-only fallback (for example ``pt-BR`` → ``pt``).
 
     Thread Safety:
     Metrics state (``track_metrics=True``) is guarded by an internal
@@ -172,6 +172,10 @@ class LocalizationManager:
             locale=locale,
             guild_locale=guild_locale,
         )
+        if self._system_locale:
+            chain = build_preferred_locale_chain(
+                locale, guild_locale, self._system_locale, self.default_locale
+            )
         if cache_key in self._chain_cache:
             return self._chain_cache[cache_key]
 
@@ -328,9 +332,10 @@ class LocalizationManager:
         preferred_chain = build_preferred_locale_chain(
             requested_locale,
             guild_normalized,
+            self._system_locale,
         )
 
-        # Check preferred chain (user locale + guild locale)
+        # Check preferred chain (user, guild, and optional system locale)
         for candidate in preferred_chain:
             catalog = self._catalogs.get(candidate)
             if catalog:
@@ -362,7 +367,7 @@ class LocalizationManager:
             return auto_translated
 
         # Fall back to default locale chain
-        default_chain = self.resolve_chain(self.default_locale)
+        default_chain = self.resolve_chain()
         for candidate in default_chain:
             catalog = self._catalogs.get(candidate)
             if catalog:

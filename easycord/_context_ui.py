@@ -7,6 +7,21 @@ import types as _types
 import discord
 
 
+class _InvokerView(discord.ui.View):
+    """Restrict command prompts to the member who invoked them."""
+
+    def __init__(self, user_id: int, *, timeout: float) -> None:
+        super().__init__(timeout=timeout)
+        self._user_id = user_id
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id == self._user_id:
+            return True
+        # Acknowledge unrelated clicks without changing the prompt or its result.
+        await interaction.response.defer()
+        return False
+
+
 class UIMixin:
     """Mixin that adds interactive Discord UI methods to Context.
 
@@ -95,7 +110,8 @@ class UIMixin:
     ) -> bool | None:
         """Show a Yes/No button prompt and return the user's choice.
 
-        Returns ``True`` (yes), ``False`` (no/cancel), or ``None`` (timed out).
+        Only the invoking user can answer. Returns ``True`` (yes),
+        ``False`` (no/cancel), or ``None`` (timed out).
 
         Example::
 
@@ -108,7 +124,7 @@ class UIMixin:
         _yes = yes_label
         _no = no_label
 
-        class _ConfirmView(discord.ui.View):
+        class _ConfirmView(_InvokerView):
             @discord.ui.button(label=_yes, style=discord.ButtonStyle.green)
             async def yes_btn(self, interaction: discord.Interaction, *_) -> None:
                 await interaction.response.edit_message(view=discord.ui.View())
@@ -127,7 +143,7 @@ class UIMixin:
                 if not _fut.done():
                     _fut.set_result(None)
 
-        view = _ConfirmView(timeout=timeout)
+        view = _ConfirmView(self.interaction.user.id, timeout=timeout)
         await self.respond(prompt, ephemeral=ephemeral, view=view)  # type: ignore[attr-defined]
         return await future
 
@@ -140,7 +156,8 @@ class UIMixin:
     ) -> None:
         """Show a multi-page browsable message with Prev / Next buttons.
 
-        ``pages`` may be a list of strings or ``discord.Embed`` objects, or a mix.
+        Only the invoking user can navigate. ``pages`` may be a list of strings
+        or ``discord.Embed`` objects, or a mix.
 
         Example::
 
@@ -180,7 +197,7 @@ class UIMixin:
         prev_btn.callback = on_prev
         next_btn.callback = on_next
 
-        view = discord.ui.View(timeout=timeout)
+        view = _InvokerView(self.interaction.user.id, timeout=timeout)
         view.add_item(prev_btn)
         view.add_item(next_btn)
 
@@ -197,7 +214,8 @@ class UIMixin:
     ) -> str | None:
         """Show a select-menu prompt and return the chosen value, or ``None`` on timeout.
 
-        ``options`` may be a list of strings or dicts with ``label``, ``value``,
+        Only the invoking user can choose. ``options`` may be a list of strings
+        or dicts with ``label``, ``value``,
         and optional ``description`` keys.
 
         Example::
@@ -218,7 +236,7 @@ class UIMixin:
                     description=opt.get("description"),
                 ))
 
-        class _ChooseView(discord.ui.View):
+        class _ChooseView(_InvokerView):
             @discord.ui.select(placeholder=placeholder, options=select_options)
             async def select_menu(self, interaction: discord.Interaction, select: discord.ui.Select) -> None:
                 await interaction.response.edit_message(view=discord.ui.View())
@@ -230,7 +248,7 @@ class UIMixin:
                 if not _fut.done():
                     _fut.set_result(None)
 
-        view = _ChooseView(timeout=timeout)
+        view = _ChooseView(self.interaction.user.id, timeout=timeout)
         await self.respond(prompt, ephemeral=ephemeral, view=view)  # type: ignore[attr-defined]
         return await future
 

@@ -92,7 +92,11 @@ class _GiveawayView(discord.ui.View):
             cfg = await self._plugin._store.load(self._guild_id)
             giveaways: dict = cfg.get_other("giveaways", {})
             data: dict | None = giveaways.get(str(self._message_id))
-            if not data or data.get("status") != "active":
+            if (
+                not data
+                or data.get("status") != "active"
+                or datetime.fromisoformat(data["end_time"]) <= datetime.now(timezone.utc)
+            ):
                 await interaction.response.send_message(
                     "This giveaway has already ended.", ephemeral=True
                 )
@@ -169,34 +173,39 @@ class GiveawayPlugin(Plugin):
                 except Exception:
                     pass  # entry message may have been deleted; the giveaway timer still resumes
                 remaining = (end_time - now).total_seconds()
-                if remaining > 0:
-                    self._schedule_timer(guild_id, msg_id, remaining)
-                else:
-                    asyncio.create_task(self._end_giveaway(guild_id, msg_id))
+                self._schedule_timer(guild_id, msg_id, max(remaining, 0.0))
+                if remaining <= 0:
+                    await self._timers[guild_id][msg_id]
 
     async def on_unload(self) -> None:
         """Cancel all in-flight giveaway timers."""
-        for guild_timers in self._timers.values():
-            for task in guild_timers.values():
+        for guild_tasks in self._timers.values():
+            for task in guild_tasks.values():
                 task.cancel()
         self._timers.clear()
 
     def _schedule_timer(
         self, guild_id: int, message_id: int, seconds: float
     ) -> None:
-        task = asyncio.create_task(
-            self._giveaway_timer(guild_id, message_id, seconds)
-        )
+        existing = self._timers.get(guild_id, {}).get(message_id)
+        if existing is not None and not existing.done():
+            return
+        task = asyncio.create_task(self._giveaway_timer(guild_id, message_id, seconds))
         self._timers.setdefault(guild_id, {})[message_id] = task
 
     async def _giveaway_timer(
         self, guild_id: int, message_id: int, seconds: float
     ) -> None:
         try:
-            await asyncio.sleep(seconds)
+            if seconds > 0:
+                await asyncio.sleep(seconds)
             await self._end_giveaway(guild_id, message_id)
         except asyncio.CancelledError:
-            pass  # timer was cancelled (force-ended or plugin unload); nothing more to do
+            pass  # timer was cancelled during unload or early completion
+        finally:
+            timers = self._timers.get(guild_id, {})
+            if timers.get(message_id) is asyncio.current_task():
+                timers.pop(message_id, None)
 
     async def _end_giveaway(self, guild_id: int, message_id: int) -> None:
         """Pick winners, update the embed, and post the announcement."""
@@ -217,8 +226,8 @@ class GiveawayPlugin(Plugin):
         guild = self.bot.get_guild(guild_id)
         if guild is None:
             return
-        channel = guild.get_channel(data["channel_id"])
-        if not isinstance(channel, discord.TextChannel):
+        channel = guild.get_channel(data["channel_id"]) or guild.get_thread(data["channel_id"])
+        if not isinstance(channel, SENDABLE_CHANNEL_TYPES):
             return
         try:
             message = await channel.fetch_message(message_id)
@@ -326,7 +335,7 @@ class GiveawayPlugin(Plugin):
         await message.edit(embed=embed, view=view)
         self._schedule_timer(guild_id, message_id, float(seconds))
 
-    @slash(description="Force-end a giveaway early and pick winners.", guild_only=True)
+    @slash(description="Force-end a giveaway early and pick winners.", guild_only=True, permissions=["manage_guild"])
     async def giveaway_end(self, ctx: Context, message_id: str) -> None:
         """End an active giveaway before its timer expires."""
         try:
@@ -356,7 +365,7 @@ class GiveawayPlugin(Plugin):
         await ctx.respond("Ending the giveaway now…", ephemeral=True)
         await self._end_giveaway(guild_id, msg_id)
 
-    @slash(description="Re-pick winners for an ended giveaway.", guild_only=True)
+    @slash(description="Re-pick winners for an ended giveaway.", guild_only=True, permissions=["manage_guild"])
     async def giveaway_reroll(self, ctx: Context, message_id: str) -> None:
         """Pick new winners from the same entry pool as an ended giveaway."""
         try:

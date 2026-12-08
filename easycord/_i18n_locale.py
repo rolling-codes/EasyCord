@@ -22,11 +22,8 @@ def detect_os_locale() -> str | None:
     try:
         system_locale = stdlib_locale.getdefaultlocale()
         if system_locale and system_locale[0]:
-            lang = system_locale[0]
-            country = system_locale[1]
-            if country:
-                return _normalize_locale(f"{lang}_{country}")
-            return _normalize_locale(lang)
+            # The second tuple item is an encoding, not a country code.
+            return _normalize_locale(system_locale[0])
     except (AttributeError, ValueError):
         # getdefaultlocale() raises AttributeError on some platforms and ValueError
         # on malformed locale env vars; fall back silently so callers get None.

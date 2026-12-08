@@ -9,7 +9,10 @@ import sqlite3
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any, Callable, Literal, TypeVar, cast
+
+
+T = TypeVar("T")
 
 
 DatabaseBackend = Literal["sqlite", "memory"]
@@ -137,17 +140,37 @@ class SQLiteDatabase(EasyCordDatabase):
             return {}
         return parsed if isinstance(parsed, dict) else {}
 
+    async def _run_sync(self, fn: Callable[..., T], *args: Any) -> T:
+        """Keep the connection locked until its worker actually finishes.
+
+        Cancelling an await does not stop a running thread. The worker owns
+        lock release so cancellation cannot allow another operation (or close)
+        to use the same connection while that thread is still running.
+        """
+        await self._lock.acquire()
+        try:
+            worker = asyncio.create_task(asyncio.to_thread(fn, *args))
+        except BaseException:
+            self._lock.release()
+            raise
+
+        def finished(task: asyncio.Task[T]) -> None:
+            self._lock.release()
+            # Retrieve exceptions even when the awaiting caller was cancelled.
+            if not task.cancelled():
+                task.exception()
+
+        worker.add_done_callback(finished)
+        return await asyncio.shield(worker)
+
     async def close(self) -> None:
-        async with self._lock:
-            await asyncio.to_thread(self._conn.close)
+        await self._run_sync(self._conn.close)
 
     async def ensure_schema(self) -> None:
-        async with self._lock:
-            await asyncio.to_thread(self._initialize)
+        await self._run_sync(self._initialize)
 
     async def ensure_guild(self, guild_id: int) -> None:
-        async with self._lock:
-            await asyncio.to_thread(self._ensure_guild_sync, guild_id)
+        await self._run_sync(self._ensure_guild_sync, guild_id)
 
     def _ensure_guild_sync(self, guild_id: int) -> None:
         with self._conn:
@@ -157,8 +180,7 @@ class SQLiteDatabase(EasyCordDatabase):
             )
 
     async def get_guild(self, guild_id: int) -> GuildRecord | None:
-        async with self._lock:
-            row = await asyncio.to_thread(self._fetch_guild_sync, guild_id)
+        row = await self._run_sync(self._fetch_guild_sync, guild_id)
         if row is None:
             return None
         return GuildRecord(guild_id=guild_id, data=row)
@@ -174,8 +196,7 @@ class SQLiteDatabase(EasyCordDatabase):
         return self._decode_data(row["data"])
 
     async def list_guilds(self) -> list[GuildRecord]:
-        async with self._lock:
-            rows = await asyncio.to_thread(self._list_guilds_sync)
+        rows = await self._run_sync(self._list_guilds_sync)
         return [GuildRecord(guild_id=guild_id, data=data) for guild_id, data in rows]
 
     def _list_guilds_sync(self) -> list[tuple[int, dict[str, Any]]]:
@@ -189,13 +210,15 @@ class SQLiteDatabase(EasyCordDatabase):
         return record.data.get(key, default)
 
     async def set(self, guild_id: int, key: str, value: Any) -> None:
-        async with self._lock:
-            await asyncio.to_thread(self._set_sync, guild_id, key, value)
+        await self._run_sync(self._set_sync, guild_id, key, value)
 
     def _set_sync(self, guild_id: int, key: str, value: Any) -> None:
-        data = self._fetch_guild_sync(guild_id) or {}
-        data[key] = value
         with self._conn:
+            # Lock before reading so independent database handles cannot each
+            # read the old blob and overwrite one another's unrelated keys.
+            self._conn.execute("BEGIN IMMEDIATE")
+            data = self._fetch_guild_sync(guild_id) or {}
+            data[key] = value
             self._conn.execute(
                 """
                 INSERT INTO guilds (guild_id, data) VALUES (?, ?)
@@ -205,23 +228,22 @@ class SQLiteDatabase(EasyCordDatabase):
             )
 
     async def delete(self, guild_id: int, key: str) -> None:
-        async with self._lock:
-            await asyncio.to_thread(self._delete_sync, guild_id, key)
+        await self._run_sync(self._delete_sync, guild_id, key)
 
     def _delete_sync(self, guild_id: int, key: str) -> None:
-        data = self._fetch_guild_sync(guild_id) or {}
-        if key not in data:
-            return
-        data.pop(key, None)
         with self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            data = self._fetch_guild_sync(guild_id) or {}
+            if key not in data:
+                return
+            data.pop(key, None)
             self._conn.execute(
                 "UPDATE guilds SET data = ? WHERE guild_id = ?",
                 (self._encode_data(data), guild_id),
             )
 
     async def replace_guild(self, guild_id: int, data: dict[str, Any]) -> None:
-        async with self._lock:
-            await asyncio.to_thread(self._replace_sync, guild_id, data)
+        await self._run_sync(self._replace_sync, guild_id, data)
 
     def _replace_sync(self, guild_id: int, data: dict[str, Any]) -> None:
         with self._conn:
@@ -236,8 +258,7 @@ class SQLiteDatabase(EasyCordDatabase):
     async def ping(self) -> float:
         """Time a SELECT 1 round-trip and return the latency in milliseconds."""
         start = time.monotonic()
-        async with self._lock:
-            await asyncio.to_thread(self._conn.execute, "SELECT 1")
+        await self._run_sync(self._conn.execute, "SELECT 1")
         return (time.monotonic() - start) * 1000
 
 

@@ -119,9 +119,10 @@ class ReminderPlugin(Plugin):
     def _schedule(
         self, guild_id: int, reminder_id: int, seconds: float
     ) -> asyncio.Task:
-        task = asyncio.create_task(
-            self._fire_after(guild_id, reminder_id, seconds)
-        )
+        existing = self._tasks.get(guild_id, {}).get(reminder_id)
+        if existing is not None and not existing.done():
+            return existing
+        task = asyncio.create_task(self._fire_after(guild_id, reminder_id, seconds))
         self._tasks.setdefault(guild_id, {})[reminder_id] = task
         return task
 
@@ -132,7 +133,7 @@ class ReminderPlugin(Plugin):
             await asyncio.sleep(seconds)
             await self._deliver_reminder(guild_id, reminder_id)
         except asyncio.CancelledError:
-            pass  # reminder was cancelled or plugin is unloading; nothing more to do
+            pass  # reminder was cancelled or plugin is unloading
         except Exception:
             logger.exception(
                 "ReminderPlugin _fire_after failed for reminder %d in guild %d",
@@ -140,7 +141,9 @@ class ReminderPlugin(Plugin):
                 guild_id,
             )
         finally:
-            self._tasks.get(guild_id, {}).pop(reminder_id, None)
+            tasks = self._tasks.get(guild_id, {})
+            if tasks.get(reminder_id) is asyncio.current_task():
+                tasks.pop(reminder_id, None)
 
     async def _deliver_reminder(self, guild_id: int, reminder_id: int) -> None:
         """Load reminder from store, send the message, mark it done."""
@@ -176,8 +179,8 @@ class ReminderPlugin(Plugin):
         if guild is None:
             return
 
-        channel = guild.get_channel(channel_id)
-        if not isinstance(channel, discord.TextChannel):
+        channel = guild.get_channel(channel_id) or guild.get_thread(channel_id)
+        if not isinstance(channel, SENDABLE_CHANNEL_TYPES):
             return
 
         embed = _reminder_embed(target)

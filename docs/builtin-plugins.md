@@ -207,7 +207,10 @@ from easycord.plugins import AIPlugin, OpenAIProvider
 bot.add_plugin(AIPlugin(provider=OpenAIProvider()))
 ```
 
-**`OpenClawPlugin`** — Extended Claude/Anthropic integration with tool-calling support.
+**`OpenClawPlugin`** — Agent-style orchestration with history and controlled tool access.
+Tool calls require a provider that returns the orchestrator's structured tool-call
+responses. The bundled provider adapters return text; native SDK tool-call parsing
+is not implemented by those adapters.
 ```python
 from easycord.plugins import OpenClawPlugin
 bot.add_plugin(OpenClawPlugin())
@@ -217,7 +220,12 @@ bot.add_plugin(OpenClawPlugin())
 
 ## Storage requirements
 
-Most plugins that persist data (LevelsPlugin, EconomyPlugin, BirthdayPlugin, etc.) use `Bot.db`. The default is local SQLite at `.easycord/library.db`; use `db_backend="memory"` for disposable tests. For production, configure an explicit SQLite path:
+`Bot.db` stores framework database records. Many built-in plugins, including
+LevelsPlugin, EconomyPlugin, ModerationPlugin, TagsPlugin, PollsPlugin, and
+ReminderPlugin, persist separate JSON files. Setting `db_backend="memory"`
+does not make those files temporary: pass each plugin an isolated `data_dir`
+or `store_path` for tests. Configure an explicit SQLite path for database-backed
+features:
 
 ```python
 from easycord import Bot, SQLiteDatabase
@@ -228,7 +236,8 @@ bot = Bot(
 )
 ```
 
-Plugins that need persistent data use the configured database, or the default local SQLite database when none is configured.
+Choose storage according to the feature's constructor; a plugin's JSON directory
+is independent of the bot database configuration.
 
 ---
 

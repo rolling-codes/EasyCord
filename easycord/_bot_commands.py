@@ -19,6 +19,7 @@ from ._command_registration import (
     register_slash,
 )
 from .context import Context
+from .decorators import _resolve_slash_guards
 from .middleware import build_chain
 
 if TYPE_CHECKING:
@@ -64,31 +65,15 @@ class _CommandsMixin(_MixinBase):
                     guild_only=guild_only,
                     require_admin=require_admin,
                     ephemeral=ephemeral,
-                    permissions=permissions
-                    if permissions is not None
-                    else getattr(func, "_slash_permissions", None),
-                    bot_permissions=bot_permissions
-                    if bot_permissions is not None
-                    else getattr(func, "_slash_bot_permissions", None),
-                    cooldown=cooldown
-                    if cooldown is not None
-                    else getattr(func, "_slash_cooldown", None),
-                    cooldown_rate=getattr(
-                        func, "_slash_cooldown_rate", cooldown_rate
-                    ),
-                    cooldown_bucket=getattr(
-                        func, "_slash_cooldown_bucket", cooldown_bucket
-                    ),
-                    premium_required=getattr(
-                        func, "_slash_premium_required", premium_required
+                    **_resolve_slash_guards(
+                        func, permissions=permissions, bot_permissions=bot_permissions,
+                        cooldown=cooldown, cooldown_rate=cooldown_rate,
+                        cooldown_bucket=cooldown_bucket, premium_required=premium_required,
+                        allowed_contexts=allowed_contexts, allowed_installs=allowed_installs,
                     ),
                     autocomplete=autocomplete,
                     choices=choices,
                     nsfw=nsfw,
-                    allowed_contexts=allowed_contexts
-                    or getattr(func, "_slash_allowed_contexts", None),
-                    allowed_installs=allowed_installs
-                    or getattr(func, "_slash_allowed_installs", None),
                 )
             return func
 
@@ -244,17 +229,7 @@ class _CommandsMixin(_MixinBase):
         self.tree.add_command(discord_group, guild=guild)
 
         if self.is_ready():
-            async def _load_then_start(p: SlashGroup) -> None:
-                await p.on_load()
-                await self.hooks.fire("on_plugin_load", plugin_name=p.name)
-                self._start_plugin_tasks(p)
-
-            task = asyncio.create_task(_load_then_start(group))
-            background_tasks = getattr(self, "_background_tasks", None)
-            if background_tasks is not None:
-                background_tasks.add(task)
-                task.add_done_callback(background_tasks.discard)
-            task.add_done_callback(self._log_task_exception)
+            self._schedule_plugin_load(group)
 
     def add_groups(self, *groups: "SlashGroup") -> None:
         """Register several SlashGroup namespaces in one call."""

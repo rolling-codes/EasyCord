@@ -2,8 +2,9 @@
 
 EasyCord v5.53+ includes a versioned config schema system that eliminates the
 `cfg.get("enabled", True)` defensive-default pattern. Once a plugin declares a
-`ConfigSchema`, every call to `get_schema()` guarantees all expected keys are
-present and all migrations have been applied.
+`ConfigSchema`, `get_schema()` backfills expected keys and applies migrations
+for configurations at or below that schema version. Configurations written by
+a newer schema are left untouched to avoid damaging data during a downgrade.
 
 ## Declaring a schema
 
@@ -37,11 +38,12 @@ class MyPlugin(Plugin):
         return await self.config.get_schema(guild_id, SCHEMA)
 ```
 
-`get_schema` guarantees:
+For supported schema versions, `get_schema` guarantees:
 
 - All keys from `_DEFAULTS` are present (missing ones are backfilled).
 - A `_v` version stamp is maintained automatically.
-- The fast path (section already valid) is a pure read — no lock, no write.
+- The fast path (section already valid) skips writes; reads still use the
+  store's per-guild lock.
 
 ## Schema migrations
 
@@ -92,5 +94,6 @@ It returns `(healed_section, changes)`:
 | Valid section (all keys, correct `_v`) | Returned as-is; `changes == []` |
 | Partial section | Missing keys backfilled; `changes` lists each one |
 | Outdated `_v` | Migrations run step-wise; `_v` updated |
+| Newer `_v` than the declared schema | Preserved without migrations or default backfill |
 
 Unknown keys (live data stored alongside settings) are always preserved.

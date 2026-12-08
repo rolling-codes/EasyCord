@@ -60,11 +60,16 @@ def build_slash_callback(
             _check = getattr(bot, "is_plugin_enabled", None)
             if _registry is not None and _check is not None:
                 _cmd = command_name or func.__name__
+                _interaction_command = getattr(interaction, "command", None)
+                if _interaction_command is not None:
+                    _qualified_name = getattr(_interaction_command, "qualified_name", None)
+                    if isinstance(_qualified_name, str):
+                        _cmd = _qualified_name
                 # Registry keys are scoped: "global:<name>" for global commands,
                 # "guild:<id>:<name>" for guild-restricted ones.
                 _entry = (
-                    _registry.slash_commands.get(f"global:{_cmd}")
-                    or _registry.slash_commands.get(f"guild:{ctx.guild.id}:{_cmd}")
+                    _registry.slash_commands.get(f"guild:{ctx.guild.id}:{_cmd}")
+                    or _registry.slash_commands.get(f"global:{_cmd}")
                 )
                 if _entry and _entry.source:
                     # entry.source stores _instance_id; resolve to plugin.name

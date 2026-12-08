@@ -105,6 +105,7 @@ class Bot(_EventsMixin, _GuildMixin, _PluginsMixin, _CommandsMixin, discord.Clie
         self._event_handlers: dict[str, list[Callable]] = {}
         self._plugins: list[Plugin] = []
         self._task_handles: dict[int, list[asyncio.Task]] = {}
+        self._plugin_load_tasks: dict[int, asyncio.Task] = {}
         self._task_statuses: dict[str, dict[str, Any]] = {}
         self._background_tasks: set[asyncio.Task] = set()
         self._webhooks: dict[int, discord.Webhook] = {}
@@ -483,6 +484,9 @@ class Bot(_EventsMixin, _GuildMixin, _PluginsMixin, _CommandsMixin, discord.Clie
         timeout = self._guild_sync_timeout
         if timeout is not None and timeout > 0:
             task = asyncio.create_task(self.db.sync_guilds(guild_ids))
+            self._background_tasks.add(task)
+            task.add_done_callback(self._background_tasks.discard)
+            task.add_done_callback(self._log_task_exception)
             try:
                 await asyncio.wait_for(asyncio.shield(task), timeout=timeout)
             except asyncio.TimeoutError:
@@ -504,9 +508,9 @@ class Bot(_EventsMixin, _GuildMixin, _PluginsMixin, _CommandsMixin, discord.Clie
         # already registered at add_plugin time, so a failing on_load must abort
         # startup *before* Discord retains commands whose plugin never initialized.
         for plugin in self._plugins:
-            await plugin.on_load()
-            await self.hooks.fire("on_plugin_load", plugin_name=plugin.name)
-            self._start_plugin_tasks(plugin)
+            await self._load_plugin(plugin)
+            if self.is_closed():
+                return
         if self._auto_sync:
             if self._sync_guild_id is not None:
                 guild = discord.Object(id=self._sync_guild_id)
@@ -615,6 +619,10 @@ class Bot(_EventsMixin, _GuildMixin, _PluginsMixin, _CommandsMixin, discord.Clie
         for handles in self._task_handles.values():
             pending.extend(handles)
         pending.extend(getattr(self, "_background_tasks", set()))
+        # A framework event handler or plugin task can initiate shutdown itself.
+        # Cancelling/awaiting it here would make the task depend on itself.
+        current = asyncio.current_task()
+        pending = [task for task in pending if task is not current]
 
         for task in pending:
             if not task.done():
@@ -623,6 +631,7 @@ class Bot(_EventsMixin, _GuildMixin, _PluginsMixin, _CommandsMixin, discord.Clie
             await asyncio.gather(*pending, return_exceptions=True)
 
         self._task_handles.clear()
+        self._plugin_load_tasks.clear()
         getattr(self, "_background_tasks", set()).clear()
 
         try:
