@@ -49,8 +49,10 @@ class EmbedCard:
         await ctx.respond(**card.to_kwargs())
     """
 
+    _default_color: int | None = None
+
     def __init__(self, embed: discord.Embed | None = None) -> None:
-        self._embed = embed or discord.Embed()
+        self._embed = embed or discord.Embed(color=self._default_color)
         self._buttons: list[_ButtonSpec] = []
         self._selects: list[_SelectSpec] = []
 
@@ -202,26 +204,22 @@ class EmbedCard:
 class InfoEmbed(EmbedCard):
     """Pre-styled embed card for neutral informational content."""
 
-    def __init__(self, embed: discord.Embed | None = None) -> None:
-        super().__init__(embed or discord.Embed(color=discord.Color.blurple()))
+    _default_color = 0x5865F2
 
 
 class SuccessEmbed(EmbedCard):
     """Pre-styled embed card for positive confirmations."""
 
-    def __init__(self, embed: discord.Embed | None = None) -> None:
-        super().__init__(embed or discord.Embed(color=discord.Color.green()))
+    _default_color = 0x2ECC71
 
 
 class WarningEmbed(EmbedCard):
     """Pre-styled embed card for cautionary notices."""
 
-    def __init__(self, embed: discord.Embed | None = None) -> None:
-        super().__init__(embed or discord.Embed(color=discord.Color.orange()))
+    _default_color = 0xE67E22
 
 
 class ErrorEmbed(EmbedCard):
     """Pre-styled embed card for failures and rejected actions."""
 
-    def __init__(self, embed: discord.Embed | None = None) -> None:
-        super().__init__(embed or discord.Embed(color=discord.Color.red()))
+    _default_color = 0xE74C3C

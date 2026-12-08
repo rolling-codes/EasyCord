@@ -29,10 +29,9 @@ MAX_TRACKED_GUILDS = 5000
 
 
 class EconomyPlugin(Plugin):
-    """In-game economy with currency, rewards, and shop.
+    """In-game economy with currency, rewards, leaderboards, and transfers.
 
     Members earn currency through messages, daily rewards, and special events.
-    Shop system allows spending currency on roles or items.
 
     Quick start::
 
@@ -46,8 +45,6 @@ class EconomyPlugin(Plugin):
         /daily                — Claim daily reward
         /economy_leaderboard  — Top earners
         /transfer <user> <amount>  — Send currency to user
-        /shop                 — View shop items
-        /buy <item>           — Purchase item
     """
 
     def __init__(self, *, store_path: str = ".easycord/economy"):

@@ -26,9 +26,9 @@ class LocalizationManager:
     """Store and resolve string templates by locale.
 
     The manager keeps a dictionary of catalogs keyed by locale string. A lookup
-    checks the interaction locale first, then the guild locale, then the
-    configured default locale, and finally a simple language-only fallback
-    (for example ``pt-BR`` → ``pt``).
+    checks the interaction locale first, then the guild locale, the optional
+    detected system locale, and the configured default locale. Each locale
+    also gets a language-only fallback (for example ``pt-BR`` → ``pt``).
 
     Thread Safety:
     Metrics state (``track_metrics=True``) is guarded by an internal
@@ -172,6 +172,10 @@ class LocalizationManager:
             locale=locale,
             guild_locale=guild_locale,
         )
+        if self._system_locale:
+            chain = build_preferred_locale_chain(
+                locale, guild_locale, self._system_locale, self.default_locale
+            )
         if cache_key in self._chain_cache:
             return self._chain_cache[cache_key]
 
@@ -308,9 +312,7 @@ class LocalizationManager:
             suffix_key = f"{key}_{category}"
             if suffix_key in cat:
                 return cat[suffix_key]
-        if key in cat:
-            return cat[key]
-        return None
+        return cat.get(key)
 
     def get(
         self,
@@ -328,9 +330,10 @@ class LocalizationManager:
         preferred_chain = build_preferred_locale_chain(
             requested_locale,
             guild_normalized,
+            self._system_locale,
         )
 
-        # Check preferred chain (user locale + guild locale)
+        # Check preferred chain (user, guild, and optional system locale)
         for candidate in preferred_chain:
             catalog = self._catalogs.get(candidate)
             if catalog:
@@ -362,7 +365,7 @@ class LocalizationManager:
             return auto_translated
 
         # Fall back to default locale chain
-        default_chain = self.resolve_chain(self.default_locale)
+        default_chain = self.resolve_chain()
         for candidate in default_chain:
             catalog = self._catalogs.get(candidate)
             if catalog:
@@ -406,30 +409,21 @@ class LocalizationManager:
         *,
         default: str | None,
         count: float | int | None = None,
-    ) -> tuple[str, str, str] | None:
+    ) -> tuple[str, str] | None:
         for candidate in self.resolve_chain(self.default_locale):
             catalog = self._catalogs.get(candidate)
             if catalog:
-                if count is not None:
-                    category = self._plural_rule_evaluator(candidate, count)
-                    suffix_key = f"{key}_{category}"
-                    if suffix_key in catalog:
-                        return candidate, suffix_key, catalog[suffix_key]
-                if key in catalog:
-                    return candidate, key, catalog[key]
+                value = self._lookup_in_catalog(catalog, candidate, key, count)
+                if value is not None:
+                    return candidate, value
 
         if default is not None:
-            return self.default_locale, key, default
+            return self.default_locale, default
 
         for candidate in sorted(self._catalogs):
-            catalog = self._catalogs[candidate]
-            if count is not None:
-                category = self._plural_rule_evaluator(candidate, count)
-                suffix_key = f"{key}_{category}"
-                if suffix_key in catalog:
-                    return candidate, suffix_key, catalog[suffix_key]
-            if key in catalog:
-                return candidate, key, catalog[key]
+            value = self._lookup_in_catalog(self._catalogs[candidate], candidate, key, count)
+            if value is not None:
+                return candidate, value
         return None
 
     def _auto_translate_missing(
@@ -451,7 +445,7 @@ class LocalizationManager:
         source = self._find_source_for_key(key, default=default, count=count)
         if source is None:
             return None
-        source_locale, resolved_key, source_text = source
+        source_locale, source_text = source
         if source_locale == target_locale:
             return None
 
@@ -463,7 +457,7 @@ class LocalizationManager:
             target_category = self._plural_rule_evaluator(target_locale, count)
             register_key = f"{key}_{target_category}"
         else:
-            register_key = resolved_key
+            register_key = key
 
         # Only register if within bounds to prevent unbounded catalog growth
         if self._auto_translated_count < self._max_auto_translated:

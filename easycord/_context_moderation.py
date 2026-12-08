@@ -72,13 +72,12 @@ class ModerationMixin:
 
         Accepts both ``VoiceChannel`` and ``StageChannel`` targets.
         """
-        if channel_id is None:
-            await member.edit(voice_channel=None, reason=reason)
-        else:
+        channel = None
+        if channel_id is not None:
             channel = self.interaction.client.get_channel(channel_id)  # type: ignore[attr-defined]
             if not isinstance(channel, (discord.VoiceChannel, discord.StageChannel)):
                 raise ValueError(f"Channel {channel_id} is not a voice or stage channel, or was not found")
-            await member.edit(voice_channel=channel, reason=reason)
+        await member.edit(voice_channel=channel, reason=reason)
 
     async def fetch_bans(self, limit: int | None = None) -> list[discord.BanEntry]:
         """Return a list of ban entries for the current guild.

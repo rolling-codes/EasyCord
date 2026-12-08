@@ -11,7 +11,7 @@ import discord
 from easycord import Plugin, slash
 from easycord.helpers.channel import SENDABLE_CHANNEL_TYPES
 from easycord.server_config import ServerConfigStore
-from ._shared import GuildLockManager, respond_error
+from ._shared import GuildLockManager, respond_error, _schedule_guild_timer, _cancel_guild_timers
 
 if TYPE_CHECKING:
     from easycord import Context
@@ -116,7 +116,11 @@ class _PollView(discord.ui.View):
                 cfg = await self._plugin._store.load(self._guild_id)
                 polls: dict = cfg.get_other("polls", {})
                 data: dict | None = polls.get(str(self._message_id))
-                if not data or data.get("status") != "active":
+                if (
+                    not data
+                    or data.get("status") != "active"
+                    or datetime.fromisoformat(data["end_time"]) <= datetime.now(timezone.utc)
+                ):
                     await interaction.response.send_message(
                         "This poll has already closed.", ephemeral=True
                     )
@@ -203,10 +207,11 @@ class PollsPlugin(Plugin):
                         pass  # poll message may have been deleted; the timer still resumes
                     end_time = datetime.fromisoformat(data["end_time"])
                     remaining = (end_time - now).total_seconds()
-                    if remaining > 0:
-                        self._schedule_timer(guild_id, message_id, remaining)
-                    else:
-                        asyncio.create_task(self._close_poll(guild_id, message_id))
+                    task = _schedule_guild_timer(
+                        self._timers, guild_id, message_id, max(remaining, 0.0), self._close_poll,
+                    )
+                    if remaining <= 0:
+                        await task
                 except Exception:
                     logger.warning(
                         "PollsPlugin on_ready: skipping malformed poll %r in guild %d",
@@ -215,23 +220,7 @@ class PollsPlugin(Plugin):
 
     async def on_unload(self) -> None:
         """Cancel all in-flight poll timers."""
-        for guild_timers in self._timers.values():
-            for task in guild_timers.values():
-                task.cancel()
-        self._timers.clear()
-
-    # ── Task scheduling ───────────────────────────────────────
-
-    def _schedule_timer(self, guild_id: int, message_id: int, seconds: float) -> None:
-        task = asyncio.create_task(self._poll_timer(guild_id, message_id, seconds))
-        self._timers.setdefault(guild_id, {})[message_id] = task
-
-    async def _poll_timer(self, guild_id: int, message_id: int, seconds: float) -> None:
-        try:
-            await asyncio.sleep(seconds)
-            await self._close_poll(guild_id, message_id)
-        except asyncio.CancelledError:
-            pass  # timer was cancelled (plugin unload); nothing more to do
+        _cancel_guild_timers(self._timers)
 
     async def _close_poll(self, guild_id: int, message_id: int) -> None:
         """Mark a poll closed in storage, then render the final results."""
@@ -251,7 +240,7 @@ class PollsPlugin(Plugin):
         guild = self.bot.get_guild(guild_id)
         if guild is None:
             return
-        channel = guild.get_channel(data["channel_id"])
+        channel = guild.get_channel(data["channel_id"]) or guild.get_thread(data["channel_id"])
         if not isinstance(channel, SENDABLE_CHANNEL_TYPES):
             return
         try:
@@ -327,4 +316,6 @@ class PollsPlugin(Plugin):
         view = _PollView(self, guild_id, message_id, question, options)
         self.bot.add_view(view, message_id=message_id)
         await message.edit(embed=embed, view=view)
-        self._schedule_timer(guild_id, message_id, float(duration))
+        _schedule_guild_timer(
+            self._timers, guild_id, message_id, float(duration), self._close_poll,
+        )

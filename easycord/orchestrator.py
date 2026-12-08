@@ -1,6 +1,7 @@
 """AI orchestration layer — routing, tool loops, context management."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import inspect
 from abc import ABC, abstractmethod
@@ -24,7 +25,7 @@ class RunContext:
     messages: list[dict[str, Any]]
     ctx: Context | None  # Discord context for permission checks
     max_steps: int = 5
-    timeout_ms: int = 30000
+    timeout_ms: int = 30000  # Timeout for each provider query
     system_prompt: str | None = None  # AI system context
     conversation_memory: ConversationMemory | None = None  # For multi-turn
 
@@ -121,32 +122,22 @@ class Orchestrator:
             try:
                 # Query provider
                 prompt = self._format_messages(messages)
-                output = await self._query_provider(
-                    provider,
-                    prompt,
-                    tools_schema if tools_schema else None,
+                output = await asyncio.wait_for(
+                    self._query_provider(
+                        provider,
+                        prompt,
+                        tools_schema if tools_schema else None,
+                    ),
+                    timeout=run_ctx.timeout_ms / 1000.0,
                 )
 
-                if isinstance(output, str):
-                    logger.debug(
-                        "AI request handled by provider %s",
-                        type(provider).__name__,
-                    )
-                    if run_ctx.conversation_memory and run_ctx.ctx:
-                        run_ctx.conversation_memory.add_assistant_message(
-                            run_ctx.ctx.user.id,
-                            output,
-                            run_ctx.ctx.guild.id if run_ctx.ctx.guild else None,
-                        )
-                    return FinalResponse(
-                        text=output,
-                        provider=provider,
-                        steps=steps,
-                    )
-
                 # Check for tool call
-                tool_call = getattr(output, "tool_call", None)
+                is_plain_text = isinstance(output, str)
+                tool_call = None if is_plain_text else getattr(output, "tool_call", None)
                 if tool_call:
+                    # Every tool request uses the loop budget, including rejected
+                    # calls, so a provider cannot retry unavailable tools forever.
+                    steps += 1
                     if run_ctx.ctx is None:
                         messages.append(
                             {
@@ -156,31 +147,23 @@ class Orchestrator:
                         )
                         continue
 
-                    allowed, reason = await self.tools.can_execute(run_ctx.ctx, tool_call.name)
-                    if not allowed:
-                        messages.append(
-                            {
-                                "role": "assistant",
-                                "content": f"Tool '{tool_call.name}' not available: {reason}",
-                            }
-                        )
-                        continue
-
+                    # execute() performs permission and rate-limit checks itself.
+                    # A separate preflight would charge the same call twice.
                     result = await self.tools.execute(run_ctx.ctx, tool_call)
 
                     messages.append(
                         {
                             "role": "tool",
                             "name": tool_call.name,
-                            "content": result.output if result.output is not None else result.error,
+                            "content": result.output if result.success else result.error,
                         }
                     )
-                    steps += 1
                     continue
 
-                # Check for final text
-                text = getattr(output, "text", None)
-                if text:
+                # Plain strings (including empty ones) and structured text share
+                # finalization; tool requests above retain priority over text.
+                text = output if is_plain_text else getattr(output, "text", None)
+                if is_plain_text or (isinstance(text, str) and text):
                     logger.debug(
                         "AI request handled by provider %s",
                         type(provider).__name__,
@@ -233,9 +216,15 @@ class Orchestrator:
                 p.kind is inspect.Parameter.VAR_KEYWORD or name == "tools"
                 for name, p in signature.parameters.items()
             )
-            setattr(provider, "_cached_supports_tools", supports_tools)
+            try:
+                setattr(provider, "_cached_supports_tools", supports_tools)
+            except AttributeError:
+                # Structural providers may use slots or be frozen objects.
+                pass
+        else:
+            supports_tools = getattr(provider, "_cached_supports_tools", False)
 
-        if getattr(provider, "_cached_supports_tools", False):
+        if supports_tools:
             return await provider.query(prompt=prompt, tools=tools_schema)
         return await provider.query(prompt)
 

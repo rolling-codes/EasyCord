@@ -71,35 +71,51 @@ class ReactionRolesPlugin(Plugin):
 
         await self.config_store.mutate(guild_id, _apply)
 
-    @on("raw_reaction_add")
-    async def _on_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
-        """Handle member adding reaction."""
+    async def _reaction_target(
+        self, payload: discord.RawReactionActionEvent, *, warn_missing_role: bool = False,
+    ) -> tuple[discord.Member, discord.Role, str] | None:
+        """Resolve a mapped reaction to its cached member and role.
+
+        Removal ignores deleted roles silently; addition reports stale mappings.
+        Role mutations and their error handling remain with each event handler.
+        """
         if payload.guild_id is None or (
             self.bot.user is not None and payload.user_id == self.bot.user.id
         ):
-            return
+            return None
 
         guild = self.bot.get_guild(payload.guild_id)
         if not guild:
-            return
+            return None
 
         mappings = await self._get_mappings(guild.id, payload.message_id)
         if not mappings:
-            return
+            return None
 
         emoji_str = str(payload.emoji)
         role_id = mappings.get(emoji_str)
         if not role_id:
-            return
+            return None
 
         member = guild.get_member(payload.user_id)
         if not member:
-            return
+            return None
 
         role = guild.get_role(role_id)
         if not role:
-            logger.warning("Role %s not found in guild %s", role_id, guild.id)
+            if warn_missing_role:
+                logger.warning("Role %s not found in guild %s", role_id, guild.id)
+            return None
+
+        return member, role, emoji_str
+
+    @on("raw_reaction_add")
+    async def _on_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
+        """Handle member adding reaction."""
+        target = await self._reaction_target(payload, warn_missing_role=True)
+        if target is None:
             return
+        member, role, emoji_str = target
 
         try:
             await member.add_roles(role, reason="ReactionRolesPlugin")
@@ -112,31 +128,10 @@ class ReactionRolesPlugin(Plugin):
     @on("raw_reaction_remove")
     async def _on_reaction_remove(self, payload: discord.RawReactionActionEvent) -> None:
         """Handle member removing reaction."""
-        if payload.guild_id is None or (
-            self.bot.user is not None and payload.user_id == self.bot.user.id
-        ):
+        target = await self._reaction_target(payload)
+        if target is None:
             return
-
-        guild = self.bot.get_guild(payload.guild_id)
-        if not guild:
-            return
-
-        mappings = await self._get_mappings(guild.id, payload.message_id)
-        if not mappings:
-            return
-
-        emoji_str = str(payload.emoji)
-        role_id = mappings.get(emoji_str)
-        if not role_id:
-            return
-
-        member = guild.get_member(payload.user_id)
-        if not member:
-            return
-
-        role = guild.get_role(role_id)
-        if not role:
-            return
+        member, role, emoji_str = target
 
         try:
             await member.remove_roles(role, reason="ReactionRolesPlugin")

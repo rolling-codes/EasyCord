@@ -124,20 +124,31 @@ class _PluginsMixin(_MixinBase):
         self._plugins.append(plugin)
         self._scan_methods(plugin)
         if self.is_ready():
-            # Schedule on_load and task startup as a single sequential coroutine
-            # so that background tasks never fire before on_load() finishes.
-            async def _load_then_start(p: Plugin) -> None:
-                await p.on_load()
-                await self.hooks.fire("on_plugin_load", plugin_name=p.name)
-                self._start_plugin_tasks(p)
-
-            task = asyncio.create_task(_load_then_start(plugin))
-            background_tasks = getattr(self, "_background_tasks", None)
-            if background_tasks is not None:
-                background_tasks.add(task)
-                task.add_done_callback(background_tasks.discard)
-            task.add_done_callback(self._log_task_exception)
+            self._schedule_plugin_load(plugin)
         return self
+
+    async def _load_plugin(self, plugin: Plugin) -> None:
+        """Initialize an attached plugin while allowing startup to shut down."""
+        if self.is_closed() or plugin not in self._plugins:
+            return
+        await plugin.on_load()
+        if self.is_closed() or plugin not in self._plugins:
+            return
+        await self.hooks.fire("on_plugin_load", plugin_name=plugin.name)
+        if not self.is_closed() and plugin in self._plugins:
+            self._start_plugin_tasks(plugin)
+
+    def _schedule_plugin_load(self, plugin: Plugin) -> None:
+        """Start a newly registered plugin or group and retain its startup task."""
+        task = asyncio.create_task(self._load_plugin(plugin))
+        self._plugin_load_tasks[id(plugin)] = task
+
+        def _forget_load(done: asyncio.Task) -> None:
+            if self._plugin_load_tasks.get(id(plugin)) is done:
+                self._plugin_load_tasks.pop(id(plugin), None)
+
+        task.add_done_callback(_forget_load)
+        self._track_background_task(task)
 
     def add_plugins(self, *plugins: Plugin) -> None:
         """Add several plugins in one call."""
@@ -157,6 +168,10 @@ class _PluginsMixin(_MixinBase):
                 "Call bot.add_plugin() before trying to remove it."
             )
         self._plugins.remove(plugin)
+        load_task = self._plugin_load_tasks.pop(id(plugin), None)
+        if load_task is not None and load_task is not asyncio.current_task():
+            load_task.cancel()
+            await asyncio.gather(load_task, return_exceptions=True)
         is_group = isinstance(plugin, SlashGroup)
         if is_group:
             guild = (
@@ -197,24 +212,20 @@ class _PluginsMixin(_MixinBase):
                     self._event_handlers[method._event_name].remove(method)
                 except (KeyError, ValueError):
                     pass  # Handler not registered or already removed
-            if getattr(method, "_is_user_command", False):
-                guild = discord.Object(id=method._context_menu_guild) if method._context_menu_guild else None
-                try:
-                    self.tree.remove_command(method._context_menu_name, type=discord.AppCommandType.user, guild=guild)
-                except Exception:  # noqa: BLE001
-                    logger.debug(
-                        "Could not remove user command %r during unload",
-                        method._context_menu_name,
-                    )
-            if getattr(method, "_is_message_command", False):
-                guild = discord.Object(id=method._context_menu_guild) if method._context_menu_guild else None
-                try:
-                    self.tree.remove_command(method._context_menu_name, type=discord.AppCommandType.message, guild=guild)
-                except Exception:  # noqa: BLE001
-                    logger.debug(
-                        "Could not remove message command %r during unload",
-                        method._context_menu_name,
-                    )
+            for marker, command_type, label in (
+                ("_is_user_command", discord.AppCommandType.user, "user"),
+                ("_is_message_command", discord.AppCommandType.message, "message"),
+            ):
+                if getattr(method, marker, False):
+                    guild = discord.Object(id=method._context_menu_guild) if method._context_menu_guild else None
+                    try:
+                        self.tree.remove_command(method._context_menu_name, type=command_type, guild=guild)
+                    except Exception:  # noqa: BLE001
+                        logger.debug(
+                            "Could not remove %s command %r during unload",
+                            label,
+                            method._context_menu_name,
+                        )
             if getattr(method, "_is_component", False):
                 custom_id = method._component_id
                 if getattr(method, "_component_scoped", True):
@@ -356,6 +367,8 @@ class _PluginsMixin(_MixinBase):
 
     def _start_plugin_tasks(self, plugin: Plugin) -> None:
         """Start all @task-decorated methods for a plugin."""
+        if self.is_closed():
+            return
         existing = self._task_handles.get(id(plugin), [])
         active = [handle for handle in existing if not handle.done()]
         if active:
@@ -402,26 +415,30 @@ class _PluginsMixin(_MixinBase):
         """Run a plugin task method in a loop, sleeping between calls."""
         status = self._task_statuses[key]
         status["state"] = "running"
-        while True:
-            try:
-                await method()
-            except asyncio.CancelledError:
-                status["state"] = "stopped"
-                raise
-            except Exception as exc:
-                status["state"] = "failed"
-                status["last_error"] = repr(exc)
-                plugin_name = status.get("plugin")
-                if isinstance(plugin_name, str):
-                    await self._dispatch_framework_error(exc, ctx=None, plugin_name=plugin_name)
-                else:
-                    await self._dispatch_framework_error(exc, ctx=None, plugin_instance=getattr(method, "__self__", None))
-                if not restart:
+        try:
+            while True:
+                try:
+                    await method()
+                except Exception as exc:
+                    status["state"] = "failed"
+                    status["last_error"] = repr(exc)
+                    plugin_name = status.get("plugin")
+                    if isinstance(plugin_name, str):
+                        await self._dispatch_framework_error(exc, ctx=None, plugin_name=plugin_name)
+                    else:
+                        await self._dispatch_framework_error(exc, ctx=None, plugin_instance=getattr(method, "__self__", None))
+                    if not restart:
+                        return
+                    status["restart_count"] += 1
+                    await asyncio.sleep(backoff)
+                    status["state"] = "running"
+                if self.is_closed():
+                    status["state"] = "stopped"
                     return
-                status["restart_count"] += 1
-                await asyncio.sleep(backoff)
-                status["state"] = "running"
-            await asyncio.sleep(interval)
+                await asyncio.sleep(interval)
+        except asyncio.CancelledError:
+            status["state"] = "stopped"
+            raise
 
     def task_statuses(self) -> dict[str, dict[str, object]]:
         """Return status snapshots for plugin background tasks."""

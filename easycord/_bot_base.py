@@ -86,6 +86,7 @@ class _BotBase:
     add_group: Callable[..., Any]
     _dispatch_framework_error: Callable[..., Any]
     _log_task_exception: Callable[..., Any]
+    _track_background_task: Callable[..., Any]
     _scan_methods: Callable[..., Any]
     _start_plugin_tasks: Callable[..., Any]
     reload_plugin: Callable[..., Any]
