@@ -12,14 +12,7 @@ class ConfigHelpers:
     @staticmethod
     async def load_or_default(guild_id: int, store_path: str, defaults: dict[str, Any]) -> dict[str, Any]:
         """Load config or return defaults if missing."""
-        store = ServerConfigStore(store_path)
-        cfg_obj = await store.load(guild_id)
-        cfg = cfg_obj.get_other("config")
-        if not cfg:
-            cfg = defaults.copy()
-            cfg_obj.set_other("config", cfg)
-            await store.save(cfg_obj)
-        return cfg
+        return await ConfigHelpers.get_or_create(guild_id, store_path, "config", defaults)
 
     @staticmethod
     async def update_atomic(guild_id: int, store_path: str, updates: dict[str, Any]) -> dict[str, Any]:
@@ -62,10 +55,4 @@ class ConfigHelpers:
     ) -> dict[str, Any]:
         """Get config section or create with defaults."""
         store = ServerConfigStore(store_path)
-        cfg_obj = await store.load(guild_id)
-        section = cfg_obj.get_other(key)
-        if not section:
-            section = (defaults or {}).copy()
-            cfg_obj.set_other(key, section)
-            await store.save(cfg_obj)
-        return section
+        return await store.get_or_create(guild_id, key, defaults, empty_is_missing=True)

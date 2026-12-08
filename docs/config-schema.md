@@ -8,6 +8,29 @@ a newer schema are left untouched to avoid damaging data during a downgrade.
 
 ## Declaring a schema
 
+For unversioned settings, initialize and read a section with one operation:
+
+```python
+from easycord.server_config import ServerConfigStore
+
+settings = ServerConfigStore("data/settings")
+# Inside an async command or plugin callback:
+welcome = await settings.get_or_create(guild_id, "welcome", {"enabled": True})
+```
+
+Existing settings are returned without a write. Missing settings are created
+under the store's per-guild lock, so concurrent initialization cannot overwrite
+another caller's settings. An existing empty section is preserved by default;
+`empty_is_missing=True` explicitly requests default initialization for empty
+values too. The existing `PluginConfigManager.get` and `ConfigHelpers` methods
+delegate to this operation with their original policies.
+
+This operation reads or initializes settings. Command authorization and
+field-specific validation remain separate responsibilities. Use the schema
+API below when settings also need versioned migrations and default backfill.
+
+### Versioned settings
+
 ```python
 from easycord.config_schema import ConfigSchema
 

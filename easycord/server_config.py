@@ -231,6 +231,31 @@ class ServerConfigStore:
             self._save_unlocked(config)
             self._cache[config.guild_id] = config.to_dict()
 
+    async def get_or_create(
+        self,
+        guild_id: int,
+        key: str,
+        defaults: dict[str, Any] | None = None,
+        *,
+        empty_is_missing: bool = False,
+    ) -> dict[str, Any]:
+        """Read a settings section, initializing it only when missing.
+
+        Check and creation share one per-guild lock. Existing sections are
+        returned without a write. Creation uses a shallow copy of ``defaults``
+        (or an empty dict); returned snapshots cannot change the stored cache.
+        Set ``empty_is_missing=True`` to also initialize false or empty values.
+        """
+        async with self._locks[guild_id]:
+            config = self._load_unlocked(guild_id)
+            section = config.get_other(key)
+            if section is None or (empty_is_missing and not section):
+                section = (defaults or {}).copy()
+                config.set_other(key, section)
+                self._save_unlocked(config)
+                self._cache[guild_id] = config.to_dict()
+            return section
+
     async def mutate(self, guild_id: int, fn: Callable[[ServerConfig], T]) -> T:
         """Atomic read-modify-write under the per-guild lock.
 

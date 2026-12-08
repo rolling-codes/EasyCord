@@ -56,20 +56,17 @@ def scan_plugin_methods(
             bot._command_error_handlers[method._command_error_for] = method
         if getattr(method, "_is_event", False):
             bot._event_handlers.setdefault(method._event_name, []).append(method)
-        if getattr(method, "_is_user_command", False):
-            _register_context_menu(
-                bot,
-                method,
-                plugin_name=plugin_name,
-                menu_type=discord.AppCommandType.user,
-            )
-        if getattr(method, "_is_message_command", False):
-            _register_context_menu(
-                bot,
-                method,
-                plugin_name=plugin_name,
-                menu_type=discord.AppCommandType.message,
-            )
+        for flag, menu_type in (
+            ("_is_user_command", discord.AppCommandType.user),
+            ("_is_message_command", discord.AppCommandType.message),
+        ):
+            if getattr(method, flag, False):
+                _register_context_menu(
+                    bot,
+                    method,
+                    plugin_name=plugin_name,
+                    menu_type=menu_type,
+                )
         if getattr(method, "_is_component", False):
             custom_id = method._component_id
             if getattr(method, "_component_scoped", True):

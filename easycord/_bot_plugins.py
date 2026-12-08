@@ -148,11 +148,7 @@ class _PluginsMixin(_MixinBase):
                 self._plugin_load_tasks.pop(id(plugin), None)
 
         task.add_done_callback(_forget_load)
-        background_tasks = getattr(self, "_background_tasks", None)
-        if background_tasks is not None:
-            background_tasks.add(task)
-            task.add_done_callback(background_tasks.discard)
-        task.add_done_callback(self._log_task_exception)
+        self._track_background_task(task)
 
     def add_plugins(self, *plugins: Plugin) -> None:
         """Add several plugins in one call."""
@@ -216,24 +212,20 @@ class _PluginsMixin(_MixinBase):
                     self._event_handlers[method._event_name].remove(method)
                 except (KeyError, ValueError):
                     pass  # Handler not registered or already removed
-            if getattr(method, "_is_user_command", False):
-                guild = discord.Object(id=method._context_menu_guild) if method._context_menu_guild else None
-                try:
-                    self.tree.remove_command(method._context_menu_name, type=discord.AppCommandType.user, guild=guild)
-                except Exception:  # noqa: BLE001
-                    logger.debug(
-                        "Could not remove user command %r during unload",
-                        method._context_menu_name,
-                    )
-            if getattr(method, "_is_message_command", False):
-                guild = discord.Object(id=method._context_menu_guild) if method._context_menu_guild else None
-                try:
-                    self.tree.remove_command(method._context_menu_name, type=discord.AppCommandType.message, guild=guild)
-                except Exception:  # noqa: BLE001
-                    logger.debug(
-                        "Could not remove message command %r during unload",
-                        method._context_menu_name,
-                    )
+            for marker, command_type, label in (
+                ("_is_user_command", discord.AppCommandType.user, "user"),
+                ("_is_message_command", discord.AppCommandType.message, "message"),
+            ):
+                if getattr(method, marker, False):
+                    guild = discord.Object(id=method._context_menu_guild) if method._context_menu_guild else None
+                    try:
+                        self.tree.remove_command(method._context_menu_name, type=command_type, guild=guild)
+                    except Exception:  # noqa: BLE001
+                        logger.debug(
+                            "Could not remove %s command %r during unload",
+                            label,
+                            method._context_menu_name,
+                        )
             if getattr(method, "_is_component", False):
                 custom_id = method._component_id
                 if getattr(method, "_component_scoped", True):

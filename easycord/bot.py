@@ -483,10 +483,7 @@ class Bot(_EventsMixin, _GuildMixin, _PluginsMixin, _CommandsMixin, discord.Clie
         guild_ids = [guild.id for guild in getattr(self, "guilds", [])]
         timeout = self._guild_sync_timeout
         if timeout is not None and timeout > 0:
-            task = asyncio.create_task(self.db.sync_guilds(guild_ids))
-            self._background_tasks.add(task)
-            task.add_done_callback(self._background_tasks.discard)
-            task.add_done_callback(self._log_task_exception)
+            task = self._track_background_task(asyncio.create_task(self.db.sync_guilds(guild_ids)))
             try:
                 await asyncio.wait_for(asyncio.shield(task), timeout=timeout)
             except asyncio.TimeoutError:
@@ -519,15 +516,9 @@ class Bot(_EventsMixin, _GuildMixin, _PluginsMixin, _CommandsMixin, discord.Clie
             else:
                 await self.tree.sync()
         if getattr(self, "_dev_reload", False):
-            task = asyncio.create_task(self._hot_reload_loop())
-            self._background_tasks.add(task)
-            task.add_done_callback(self._background_tasks.discard)
-            task.add_done_callback(self._log_task_exception)
+            self._track_background_task(asyncio.create_task(self._hot_reload_loop()))
 
-        cleanup_task = asyncio.create_task(self._cooldown_cleanup_loop())
-        self._background_tasks.add(cleanup_task)
-        cleanup_task.add_done_callback(self._background_tasks.discard)
-        cleanup_task.add_done_callback(self._log_task_exception)
+        self._track_background_task(asyncio.create_task(self._cooldown_cleanup_loop()))
 
     def _prune_cooldown_registries(self, now: float) -> None:
         """Prune expired timestamps from all cooldown registries.

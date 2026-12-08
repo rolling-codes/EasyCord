@@ -89,7 +89,7 @@ def build_slash_callback(
                         return
 
         async def invoke() -> None:
-            if guild_only and not ctx.guild:
+            if not ctx.guild and (guild_only or effective_permissions or bot_permissions):
                 await ctx.respond(
                     ctx.t(
                         "errors.guild_only",
@@ -99,15 +99,6 @@ def build_slash_callback(
                 )
                 return
             if effective_permissions:
-                if not ctx.guild:
-                    await ctx.respond(
-                        ctx.t(
-                            "errors.guild_only",
-                            default="This command can only be used inside a server.",
-                        ),
-                        ephemeral=True,
-                    )
-                    return
                 member = ctx.guild.get_member(ctx.user.id)
                 if not member:
                     await ctx.respond(
@@ -138,15 +129,6 @@ def build_slash_callback(
                 # command that calls a privileged API (member.kick(), etc.) fails
                 # fast with a clear message instead of executing and raising
                 # Forbidden partway through. Distinct from the user check above.
-                if not ctx.guild:
-                    await ctx.respond(
-                        ctx.t(
-                            "errors.guild_only",
-                            default="This command can only be used inside a server.",
-                        ),
-                        ephemeral=True,
-                    )
-                    return
                 bot_perms = ctx.bot_permissions
                 missing_bot = [
                     p for p in bot_permissions if not getattr(bot_perms, p, False)

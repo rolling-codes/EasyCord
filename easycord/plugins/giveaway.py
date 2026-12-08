@@ -13,7 +13,7 @@ import discord
 from easycord import Plugin, slash
 from easycord.helpers.channel import SENDABLE_CHANNEL_TYPES, send_safe
 from easycord.server_config import ServerConfigStore
-from ._shared import GuildLockManager, respond_error
+from ._shared import GuildLockManager, respond_error, _schedule_guild_timer, _cancel_guild_timers
 
 if TYPE_CHECKING:
     from easycord import Context
@@ -173,39 +173,15 @@ class GiveawayPlugin(Plugin):
                 except Exception:
                     pass  # entry message may have been deleted; the giveaway timer still resumes
                 remaining = (end_time - now).total_seconds()
-                self._schedule_timer(guild_id, msg_id, max(remaining, 0.0))
+                task = _schedule_guild_timer(
+                    self._timers, guild_id, msg_id, max(remaining, 0.0), self._end_giveaway,
+                )
                 if remaining <= 0:
-                    await self._timers[guild_id][msg_id]
+                    await task
 
     async def on_unload(self) -> None:
         """Cancel all in-flight giveaway timers."""
-        for guild_tasks in self._timers.values():
-            for task in guild_tasks.values():
-                task.cancel()
-        self._timers.clear()
-
-    def _schedule_timer(
-        self, guild_id: int, message_id: int, seconds: float
-    ) -> None:
-        existing = self._timers.get(guild_id, {}).get(message_id)
-        if existing is not None and not existing.done():
-            return
-        task = asyncio.create_task(self._giveaway_timer(guild_id, message_id, seconds))
-        self._timers.setdefault(guild_id, {})[message_id] = task
-
-    async def _giveaway_timer(
-        self, guild_id: int, message_id: int, seconds: float
-    ) -> None:
-        try:
-            if seconds > 0:
-                await asyncio.sleep(seconds)
-            await self._end_giveaway(guild_id, message_id)
-        except asyncio.CancelledError:
-            pass  # timer was cancelled during unload or early completion
-        finally:
-            timers = self._timers.get(guild_id, {})
-            if timers.get(message_id) is asyncio.current_task():
-                timers.pop(message_id, None)
+        _cancel_guild_timers(self._timers)
 
     async def _end_giveaway(self, guild_id: int, message_id: int) -> None:
         """Pick winners, update the embed, and post the announcement."""
@@ -333,7 +309,9 @@ class GiveawayPlugin(Plugin):
         view = _GiveawayView(self, guild_id, message_id)
         self.bot.add_view(view, message_id=message_id)
         await message.edit(embed=embed, view=view)
-        self._schedule_timer(guild_id, message_id, float(seconds))
+        _schedule_guild_timer(
+            self._timers, guild_id, message_id, float(seconds), self._end_giveaway,
+        )
 
     @slash(description="Force-end a giveaway early and pick winners.", guild_only=True, permissions=["manage_guild"])
     async def giveaway_end(self, ctx: Context, message_id: str) -> None:

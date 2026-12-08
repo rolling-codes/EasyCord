@@ -78,22 +78,17 @@ def build_locale_chain(
         cache_key = (normalized_locale, normalized_guild, False)
         candidates = [normalized_locale, normalized_guild, default_locale]
 
-    chain: list[str] = []
-    for candidate in candidates:
-        if not candidate:
-            continue
-        parts = candidate.split("-")
-        for index in range(len(parts), 0, -1):
-            value = "-".join(parts[:index])
-            if value not in chain:
-                chain.append(value)
-    return cache_key, chain
-
+    return cache_key, _expand_locale_chain(candidates)
 
 def build_preferred_locale_chain(*locales: Any) -> list[str]:
     """Build a locale chain without adding the default locale."""
+    return _expand_locale_chain([_normalize_locale(locale) for locale in locales])
+
+
+def _expand_locale_chain(locales: list[str | None]) -> list[str]:
+    """Expand locale prefixes in order and keep only the first occurrence."""
     chain: list[str] = []
-    for candidate in (_normalize_locale(locale) for locale in locales):
+    for candidate in locales:
         if not candidate:
             continue
         parts = candidate.split("-")

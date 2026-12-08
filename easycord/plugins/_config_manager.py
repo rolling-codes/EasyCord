@@ -24,23 +24,10 @@ class PluginConfigManager:
 
         The common case (section already present) is a pure read with no write,
         so hot callers that ``get`` on every event don't trigger a disk write.
-        Default creation is funneled through an atomic :meth:`ServerConfigStore.mutate`
+        Default creation uses atomic :meth:`ServerConfigStore.get_or_create`
         so two concurrent first-time callers can't lose each other's section.
         """
-        cfg_obj = await self.store.load(guild_id)
-        existing = cfg_obj.get_other(key)
-        if existing is not None:
-            return existing
-
-        def _create(cfg) -> dict[str, Any]:
-            current = cfg.get_other(key)
-            if current is not None:
-                return current
-            created = (defaults or {}).copy()
-            cfg.set_other(key, created)
-            return created
-
-        return await self.store.mutate(guild_id, _create)
+        return await self.store.get_or_create(guild_id, key, defaults)
 
     async def update(self, guild_id: int, key: str, **updates) -> dict[str, Any]:
         """Update config section atomically (load-modify-save under the guild lock)."""
@@ -57,8 +44,8 @@ class PluginConfigManager:
     async def get_schema(self, guild_id: int, schema: ConfigSchema) -> dict[str, Any]:
         """Read section; heal via schema.apply(); persist if changed; return healed.
 
-        Fast path: if the section already satisfies the schema, this is a pure
-        read (one ``store.load``) with no write or lock acquisition.
+        Fast path: if the section already satisfies the schema, this is one
+        locked ``store.load`` with no write.
         Heal path: atomic read-modify-write via ``store.mutate`` under the
         per-guild lock, so concurrent healers can't lose each other's data.
         """
