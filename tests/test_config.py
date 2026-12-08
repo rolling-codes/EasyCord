@@ -1,11 +1,12 @@
 """Tests for BotConfig and config-driven bot startup."""
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from easycord import Bot, BotConfig, MemoryDatabase, SQLiteDatabase
+from easycord import Bot, BotConfig, MemoryDatabase, Plugin, SQLiteDatabase, task
 
 
 def test_from_env_reads_known_fields_and_extra(monkeypatch) -> None:
@@ -143,6 +144,38 @@ async def test_build_bot_passes_guild_sync_target() -> None:
         await bot.close()
 
 
+async def test_configured_factory_retains_custom_commands_and_explicit_overrides(tmp_path) -> None:
+    """Sharing config wiring must not bypass the app factory or create default storage."""
+    from easycord.testing import invoke
+
+    calls = []
+
+    def factory(*, greeting, **options):
+        calls.append(greeting)
+        bot = Bot(**options)
+
+        @bot.slash(description="Say hello")
+        async def hello(ctx):
+            await ctx.respond(greeting)
+
+        return bot
+
+    configured_storage = tmp_path / "unused-production" / "bot.db"
+    config = BotConfig(token="token", guild_id=123, db_path=str(configured_storage))
+    bot = config.build_bot(
+        bot_factory=factory, greeting="The app factory ran", auto_sync=False,
+        db_backend="memory", sync_guild_id=456,
+    )
+    try:
+        assert calls == ["The app factory ran"]
+        (await invoke(bot, "hello")).assert_content("The app factory ran")
+        assert bot._sync_guild_id == 456
+        assert not bot._auto_sync
+        assert not configured_storage.parent.exists()
+    finally:
+        await bot.close()
+
+
 async def test_setup_hook_syncs_to_configured_guild() -> None:
     db = MagicMock()
     db.auto_sync_guilds = False
@@ -161,3 +194,82 @@ async def test_setup_hook_syncs_to_configured_guild() -> None:
         assert synced_guild.id == 555
     finally:
         await bot.close()
+
+
+async def test_setup_hook_does_not_publish_commands_when_plugin_on_load_fails() -> None:
+    """A failing on_load must abort startup before the command tree is synced,
+    so Discord never keeps commands whose plugin never initialized.
+    """
+    from easycord import Plugin
+
+    class _BoomPlugin(Plugin):
+        async def on_load(self) -> None:
+            raise RuntimeError("boom")
+
+    db = MagicMock()
+    db.auto_sync_guilds = False
+    db.ensure_schema = AsyncMock()
+    db.close = AsyncMock()
+    bot = Bot(database=db, sync_guild_id=555)
+    bot.tree.sync = AsyncMock()
+    bot.tree.copy_global_to = MagicMock()
+    bot.add_plugin(_BoomPlugin())
+    try:
+        with pytest.raises(RuntimeError, match="boom"):
+            await bot.setup_hook()
+        bot.tree.sync.assert_not_awaited()
+    finally:
+        await bot.close()
+
+
+async def test_setup_hook_loads_plugins_and_starts_tasks_before_publication() -> None:
+    events = []
+    task_ran = asyncio.Event()
+
+    class ReadyPlugin(Plugin):
+        async def on_load(self):
+            events.append("loaded")
+
+        @task(seconds=60)
+        async def heartbeat(self):
+            task_ran.set()
+
+    bot = Bot(db_backend="memory", sync_guild_id=555)
+    plugin = ReadyPlugin()
+    bot.add_plugin(plugin)
+    bot.hooks.register("on_plugin_load", lambda plugin_name: events.append(plugin_name))
+
+    async def publish(**kwargs):
+        assert events == ["loaded", plugin.name]
+        assert bot._task_handles[id(plugin)]
+        assert kwargs["guild"].id == 555
+        events.append("published")
+        return []
+
+    bot.tree.sync = AsyncMock(side_effect=publish)
+    try:
+        await bot.setup_hook()
+        bot.tree.sync.assert_awaited_once()
+        await asyncio.wait_for(task_ran.wait(), timeout=1)
+        assert events == ["loaded", plugin.name, "published"]
+    finally:
+        await bot.close()
+    assert not bot._task_handles
+
+
+def test_data_dir_lock_blocks_a_second_live_instance(tmp_path) -> None:
+    """Two live bots cannot share one data_dir — the second launch is refused so
+    they can't clobber each other's command sync and plugin data.
+    """
+    from easycord.startup import _lock_data_dir
+
+    data_dir = str(tmp_path / "live")
+    held = _lock_data_dir(data_dir)
+    try:
+        with pytest.raises(SystemExit, match="Another live bot"):
+            with _lock_data_dir(data_dir):
+                pass
+    finally:
+        held.close()
+    # Lock released — a fresh launch against the same dir now succeeds.
+    _lock_data_dir(data_dir).close()
