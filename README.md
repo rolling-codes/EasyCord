@@ -44,9 +44,9 @@ easycord try bot:bot ping
 ```
 
 You should see `Pong!` without a token or Discord connection. These commands
-use the updated scaffold in this checkout; the published v5.62.0 wheel has the
-earlier starter workflow. The released package is available as the
-[v5.62.0 wheel](https://github.com/rolling-codes/EasyCord/releases/download/v5.62.0/easycord-5.62.0-py3-none-any.whl).
+use the updated scaffold in this checkout, prepared for v5.62.0. Once that
+release is published, you can install the
+[v5.62.0 wheel](https://github.com/rolling-codes/EasyCord/releases/download/v5.62.0/easycord-5.62.0-py3-none-any.whl) instead.
 
 ### Your first bot
 

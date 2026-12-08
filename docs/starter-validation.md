@@ -1,6 +1,6 @@
 # Starter workflow validation
 
-<!-- Last verified: 2026-11-06 -->
+<!-- Last verified: 2026-12-08 -->
 
 The starter checks exercise user actions and state transitions, not only generated
 strings or the number of registered commands. Shared behavior runs across all

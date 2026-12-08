@@ -25,9 +25,9 @@ python -m pip install -e ".[dev]"
 ```
 
 Run the install command from the EasyCord repository root. These instructions
-use the updated scaffolds in this checkout; the published v5.62.0 wheel contains
-the earlier starter workflow. For that released version, use the
-[v5.62.0 wheel](https://github.com/rolling-codes/EasyCord/releases/download/v5.62.0/easycord-5.62.0-py3-none-any.whl).
+use the updated scaffolds in this checkout, prepared for v5.62.0. Once that
+release is published, you can install the
+[v5.62.0 wheel](https://github.com/rolling-codes/EasyCord/releases/download/v5.62.0/easycord-5.62.0-py3-none-any.whl) instead.
 
 The starter includes `bot.py`, a README with setup steps, and a command test.
 Use `--template community` when you want bundled features, or

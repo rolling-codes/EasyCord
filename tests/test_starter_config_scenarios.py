@@ -87,10 +87,19 @@ asyncio.run(scenario())
     assert (tmp_path / "nested" / "state.db").exists()
 
 
-def test_starter_explains_unusable_storage_path_before_login(tmp_path):
-    """An existing directory configured as the database must produce a useful error."""
+@pytest.mark.parametrize("failure", ["database", "data_directory", "lock_file"])
+def test_starter_explains_unusable_storage_path_before_login(tmp_path, failure):
+    """Invalid database and lock paths must produce a useful error before login."""
     _write_new_project(tmp_path, "starter", template="minimal")
-    (tmp_path / "existing-directory").mkdir()
+    settings = {}
+    if failure == "database":
+        (tmp_path / "existing-directory").mkdir()
+        settings["EASYCORD_DB_PATH"] = str(tmp_path / "existing-directory")
+    elif failure == "data_directory":
+        (tmp_path / ".easycord").mkdir()
+        (tmp_path / ".easycord" / "live").write_text("not a directory")
+    else:
+        (tmp_path / ".easycord" / "live" / ".live.lock").mkdir(parents=True)
     result = run_python(
         tmp_path,
         '''
@@ -102,11 +111,12 @@ Bot.run = unexpected_login
 bot.main()
 ''',
         DISCORD_TOKEN="offline-test-token", DISCORD_GUILD_ID="123456789",
-        EASYCORD_DB_PATH=str(tmp_path / "existing-directory"), check=False,
+        check=False, **settings,
     )
     assert result.returncode != 0
     assert "Traceback" not in result.stderr
     assert "storage" in result.stderr.lower() or "database" in result.stderr.lower()
+    assert not (tmp_path / "data").exists()
 
 
 def test_live_configuration_disables_publication_and_enables_requested_diagnostics(tmp_path):

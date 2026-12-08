@@ -58,8 +58,8 @@ def run_bot(factory: Callable[..., Bot], *, data_dir: str = ".easycord/live") ->
         )
     if not 0 < config.guild_id < 2**64:
         raise SystemExit("DISCORD_GUILD_ID must be a positive Discord server ID below 2**64.")
-    _lock = _lock_data_dir(data_dir)  # held until the process exits
     try:
+        _lock = _lock_data_dir(data_dir)  # held until the process exits
         bot = config.build_bot(bot_factory=factory, data_dir=data_dir)
     except (OSError, sqlite3.Error):
         raise SystemExit(
