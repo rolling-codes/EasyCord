@@ -60,6 +60,7 @@ class _BotBase:
     _error_handler: Callable[..., Any] | None
     _plugins: list[Plugin]
     _task_handles: dict[int, list[asyncio.Task[Any]]]
+    _plugin_teardown_callers: dict[asyncio.Task[Any], asyncio.Task[Any] | None]
     _task_statuses: dict[str, dict[str, Any]]
     _background_tasks: set[asyncio.Task[Any]]
     _webhooks: dict[int, discord.Webhook]

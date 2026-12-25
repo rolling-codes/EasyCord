@@ -148,14 +148,17 @@ class GiveawayPlugin(Plugin):
         self._store = ServerConfigStore(store_path)
         self._locks = GuildLockManager()
         self._timers: dict[int, dict[int, asyncio.Task]] = {}
+        self._restore_generation = 0
 
     async def on_ready(self) -> None:
         """Re-register entry views and resume timers for all active giveaways."""
         store_base = self._store._base
         if not store_base.exists():
             return
-        now = datetime.now(timezone.utc)
+        generation = self._restore_generation
         for path in store_base.glob("*.json"):
+            if generation != self._restore_generation:
+                return
             try:
                 guild_id = int(path.stem)
             except ValueError:
@@ -163,6 +166,8 @@ class GiveawayPlugin(Plugin):
             cfg = await self._store.load(guild_id)
             giveaways: dict = cfg.get_other("giveaways", {})
             for msg_id_str, data in list(giveaways.items()):
+                if generation != self._restore_generation:
+                    return
                 if data.get("status") != "active":
                     continue
                 msg_id = int(msg_id_str)
@@ -172,15 +177,19 @@ class GiveawayPlugin(Plugin):
                     self.bot.add_view(view, message_id=msg_id)
                 except Exception:
                     pass  # entry message may have been deleted; the giveaway timer still resumes
-                remaining = (end_time - now).total_seconds()
+                remaining = (end_time - datetime.now(timezone.utc)).total_seconds()
                 task = _schedule_guild_timer(
                     self._timers, guild_id, msg_id, max(remaining, 0.0), self._end_giveaway,
                 )
                 if remaining <= 0:
-                    await task
+                    try:
+                        await task
+                    except Exception:
+                        logger.exception("Failed to close overdue giveaway %d in guild %d", msg_id, guild_id)
 
     async def on_unload(self) -> None:
         """Cancel all in-flight giveaway timers."""
+        self._restore_generation += 1
         _cancel_guild_timers(self._timers)
 
     async def _end_giveaway(self, guild_id: int, message_id: int) -> None:

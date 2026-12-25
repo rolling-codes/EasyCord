@@ -1,10 +1,10 @@
 """Abstract and concrete AI provider implementations."""
 from __future__ import annotations
 
-import asyncio
 import os
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
+from time import monotonic
 from typing import Any, Optional, Protocol, runtime_checkable
 
 
@@ -31,10 +31,10 @@ class AIProvider(ABC):
     async def query(self, prompt: str) -> str:
         """Send prompt to AI, return response text."""
 
-    async def _run_query(self, request: Callable[[], Any]) -> Any:
-        """Initialize the SDK lazily and run its blocking request off the loop."""
+    async def _run_query(self, request: Callable[[], Awaitable[Any]]) -> Any:
+        """Initialize the SDK lazily and await its cancellation-aware request."""
         self._init_client()
-        return await asyncio.get_running_loop().run_in_executor(None, request)
+        return await request()
 
 
 class _APIKeyProvider(AIProvider):
@@ -78,12 +78,12 @@ class AnthropicProvider(_APIKeyProvider):
     def _init_client(self) -> None:
         if self._client is None:
             try:
-                from anthropic import Anthropic
+                from anthropic import AsyncAnthropic
             except ImportError:
                 raise ImportError(
                     "anthropic package required. Install with: pip install anthropic"
                 )
-            self._client = Anthropic(api_key=self._api_key)
+            self._client = AsyncAnthropic(api_key=self._api_key)
 
     async def query(self, prompt: str) -> str:
         message = await self._run_query(
@@ -112,12 +112,12 @@ class OpenAIProvider(_ChatCompletionProvider):
     def _init_client(self) -> None:
         if self._client is None:
             try:
-                from openai import OpenAI
+                from openai import AsyncOpenAI
             except ImportError:
                 raise ImportError(
                     "openai package required. Install with: pip install openai"
                 )
-            self._client = OpenAI(api_key=self._api_key)
+            self._client = AsyncOpenAI(api_key=self._api_key)
 
 
 class GeminiProvider(_APIKeyProvider):
@@ -147,7 +147,7 @@ class GeminiProvider(_APIKeyProvider):
 
     async def query(self, prompt: str) -> str:
         response = await self._run_query(
-            lambda: self._client.generate_content(prompt),
+            lambda: self._client.generate_content_async(prompt),
         )
         return response.text
 
@@ -173,7 +173,7 @@ class OllamaProvider(AIProvider):
                 raise ImportError(
                     "ollama package required. Install with: pip install ollama"
                 )
-            self._client = ollama
+            self._client = ollama.AsyncClient()
 
     async def query(self, prompt: str) -> str:
         response = await self._run_query(
@@ -201,12 +201,12 @@ class MistralProvider(_APIKeyProvider):
     def _init_client(self) -> None:
         if self._client is None:
             try:
-                from mistralai.client import MistralClient  # pyright: ignore[reportMissingImports]
+                from mistralai.async_client import MistralAsyncClient  # pyright: ignore[reportMissingImports]
             except ImportError:
                 raise ImportError(
                     "mistralai package required. Install with: pip install mistralai"
                 )
-            self._client = MistralClient(api_key=self._api_key)
+            self._client = MistralAsyncClient(api_key=self._api_key)
 
     async def query(self, prompt: str) -> str:
         message = await self._run_query(
@@ -234,12 +234,12 @@ class GroqProvider(_ChatCompletionProvider):
     def _init_client(self) -> None:
         if self._client is None:
             try:
-                from groq import Groq  # pyright: ignore[reportMissingImports]
+                from groq import AsyncGroq  # pyright: ignore[reportMissingImports]
             except ImportError:
                 raise ImportError(
                     "groq package required. Install with: pip install groq"
                 )
-            self._client = Groq(api_key=self._api_key)
+            self._client = AsyncGroq(api_key=self._api_key)
 
 
 class HuggingFaceProvider(_APIKeyProvider):
@@ -258,13 +258,13 @@ class HuggingFaceProvider(_APIKeyProvider):
     def _init_client(self) -> None:
         if self._client is None:
             try:
-                from huggingface_hub import InferenceClient
+                from huggingface_hub import AsyncInferenceClient
             except ImportError:
                 raise ImportError(
                     "huggingface-hub package required. "
                     "Install with: pip install huggingface-hub"
                 )
-            self._client = InferenceClient(
+            self._client = AsyncInferenceClient(
                 model=self._model,
                 token=self._api_key,
             )
@@ -302,13 +302,17 @@ class TogetherAIProvider(_APIKeyProvider):
 
     async def query(self, prompt: str) -> str:
         response = await self._run_query(
-            lambda: self._client.Complete.create(
+            lambda: self._client.AsyncComplete.create(
                 model=self._model,
                 prompt=prompt,
                 max_tokens=1024,
+                stop=[],
+                temperature=0.7,
+                top_p=0.7,
+                top_k=50,
             ),
         )
-        return response["output"]["choices"][0]["text"]
+        return response.choices[0].text
 
 
 class LiteLLMProvider(_APIKeyProvider):
@@ -327,19 +331,32 @@ class LiteLLMProvider(_APIKeyProvider):
     def _init_client(self) -> None:
         if self._client is None:
             try:
-                from litellm import completion  # pyright: ignore[reportMissingImports]
+                from litellm import acompletion  # pyright: ignore[reportMissingImports]
             except ImportError:
                 raise ImportError(
                     "litellm package required. Install with: pip install litellm"
                 )
-            self._client = completion
+            self._client = acompletion
 
     async def query(self, prompt: str) -> str:
-        response = await self._run_query(
-            lambda: self._client(
+        from easycord.orchestrator import _provider_deadline
+
+        async def request():
+            # LiteLLM can still dispatch synchronous backends inside acompletion.
+            # Pass the remaining budget to the SDK and disable its internal retries.
+            deadline = _provider_deadline.get()
+            options = {}
+            if deadline is not None:
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("Provider request deadline expired")
+                options = {"timeout": remaining, "num_retries": 0}
+            return await self._client(
                 model=self._model,
                 api_key=self._api_key,
                 messages=[{"role": "user", "content": prompt}],
-            ),
-        )
+                **options,
+            )
+
+        response = await self._run_query(request)
         return response["choices"][0]["message"]["content"]

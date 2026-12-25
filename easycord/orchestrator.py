@@ -2,20 +2,23 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 import inspect
+import logging
 from abc import ABC, abstractmethod
+from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Optional, Any
+from time import monotonic
+from typing import TYPE_CHECKING, Any, Optional
 
 from easycord.tools import ToolRegistry
 
 logger = logging.getLogger("easycord.orchestrator")
+_provider_deadline: ContextVar[float | None] = ContextVar("provider_deadline", default=None)
 
 if TYPE_CHECKING:
     from easycord.context import Context
-    from easycord.plugins._ai_providers import AIProviderProtocol
     from easycord.conversation_memory import ConversationMemory
+    from easycord.plugins._ai_providers import AIProviderProtocol
 
 
 @dataclass
@@ -122,14 +125,15 @@ class Orchestrator:
             try:
                 # Query provider
                 prompt = self._format_messages(messages)
-                output = await asyncio.wait_for(
-                    self._query_provider(
-                        provider,
-                        prompt,
-                        tools_schema if tools_schema else None,
-                    ),
-                    timeout=run_ctx.timeout_ms / 1000.0,
-                )
+                timeout = run_ctx.timeout_ms / 1000.0
+                token = _provider_deadline.set(monotonic() + timeout)
+                try:
+                    output = await asyncio.wait_for(
+                        self._query_provider(provider, prompt, tools_schema or None),
+                        timeout=timeout,
+                    )
+                finally:
+                    _provider_deadline.reset(token)
 
                 # Check for tool call
                 is_plain_text = isinstance(output, str)

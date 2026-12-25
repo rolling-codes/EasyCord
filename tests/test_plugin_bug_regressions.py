@@ -82,9 +82,17 @@ async def test_overdue_jobs_are_tracked_and_reused_until_unload(tmp_path, kind, 
     plugin = cls(store_path=str(tmp_path / kind))
     plugin._bot = MagicMock()
     await _seed(plugin, kind, seconds=-60)
+    key = 'polls' if kind == 'polls' else 'giveaways'
+    cfg = await plugin._store.load(100)
+    records = cfg.get_other(key)
+    records['78'] = dict(records['77'])
+    cfg.set_other(key, records)
+    await plugin._store.save(cfg)
     entered = asyncio.Event()
+    closed = []
 
     async def blocked_close(guild_id, message_id):
+        closed.append(message_id)
         entered.set()
         await asyncio.Event().wait()
 
@@ -98,6 +106,8 @@ async def test_overdue_jobs_are_tracked_and_reused_until_unload(tmp_path, kind, 
     await plugin.on_unload()
     await asyncio.gather(startup, reconnect)
     assert first.done()
+    assert closed == [77]
+    assert not plugin._timers
 
 
 @pytest.mark.parametrize('kind,cls', [('polls', PollsPlugin), ('giveaway', GiveawayPlugin)])
@@ -171,3 +181,44 @@ async def test_giveaway_management_commands_enforce_manage_guild(tmp_path, name,
         invoked.assert_not_awaited()
         assert 'manage_guild' in ctx.respond.call_args.args[0]
         assert ctx.respond.call_args.kwargs['ephemeral'] is True
+
+
+@pytest.mark.parametrize('kind,cls', [('polls', PollsPlugin), ('giveaway', GiveawayPlugin)])
+async def test_failed_overdue_close_does_not_delay_next_restored_record(
+    tmp_path, kind, cls, monkeypatch, caplog,
+):
+    plugin = cls(store_path=str(tmp_path / kind))
+    plugin._bot = MagicMock()
+    await _seed(plugin, kind, seconds=-60)
+    now = datetime.now(timezone.utc)
+    key = 'polls' if kind == 'polls' else 'giveaways'
+    cfg = await plugin._store.load(100)
+    records = cfg.get_other(key)
+    records['78'] = dict(records['77'], end_time=(now + timedelta(seconds=30)).isoformat())
+    cfg.set_other(key, records)
+    await plugin._store.save(cfg)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz):
+            return now
+
+    closed = []
+
+    async def close(guild_id, message_id):
+        nonlocal now
+        closed.append(message_id)
+        if message_id == 77:
+            # The next record expires while this overdue close is in progress.
+            now += timedelta(seconds=45)
+            raise RuntimeError("save failed")
+
+    monkeypatch.setattr(f"easycord.plugins.{kind}.datetime", Clock)
+    setattr(plugin, '_close_poll' if kind == 'polls' else '_end_giveaway', close)
+    try:
+        await plugin.on_ready()
+        assert closed == [77, 78]
+        assert "save failed" in caplog.text
+        assert not plugin._timers.get(100)
+    finally:
+        await plugin.on_unload()

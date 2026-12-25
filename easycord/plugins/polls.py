@@ -172,6 +172,7 @@ class PollsPlugin(Plugin):
         self._locks = GuildLockManager()
         # guild_id -> message_id -> Task
         self._timers: dict[int, dict[int, asyncio.Task]] = {}
+        self._restore_generation = 0
 
     # ── Lifecycle ─────────────────────────────────────────────
 
@@ -180,8 +181,10 @@ class PollsPlugin(Plugin):
         store_base = self._store._base
         if not store_base.exists():
             return
-        now = datetime.now(timezone.utc)
+        generation = self._restore_generation
         for path in store_base.glob("*.json"):
+            if generation != self._restore_generation:
+                return
             try:
                 guild_id = int(path.stem)
             except ValueError:
@@ -194,6 +197,8 @@ class PollsPlugin(Plugin):
                 continue
 
             for msg_id_str, data in list(polls.items()):
+                if generation != self._restore_generation:
+                    return
                 try:
                     if data.get("status") != "active":
                         continue
@@ -206,20 +211,21 @@ class PollsPlugin(Plugin):
                     except Exception:
                         pass  # poll message may have been deleted; the timer still resumes
                     end_time = datetime.fromisoformat(data["end_time"])
-                    remaining = (end_time - now).total_seconds()
+                    remaining = (end_time - datetime.now(timezone.utc)).total_seconds()
                     task = _schedule_guild_timer(
                         self._timers, guild_id, message_id, max(remaining, 0.0), self._close_poll,
                     )
                     if remaining <= 0:
                         await task
                 except Exception:
-                    logger.warning(
-                        "PollsPlugin on_ready: skipping malformed poll %r in guild %d",
+                    logger.exception(
+                        "PollsPlugin on_ready: failed to restore poll %r in guild %d",
                         msg_id_str, guild_id,
                     )
 
     async def on_unload(self) -> None:
         """Cancel all in-flight poll timers."""
+        self._restore_generation += 1
         _cancel_guild_timers(self._timers)
 
     async def _close_poll(self, guild_id: int, message_id: int) -> None:
@@ -235,7 +241,10 @@ class PollsPlugin(Plugin):
             cfg.set_other("polls", polls)
             await self._store.save(cfg)
 
-        self._timers.get(guild_id, {}).pop(message_id, None)
+        guild_timers = self._timers.get(guild_id, {})
+        if guild_timers.get(message_id) is not asyncio.current_task():
+            guild_timers.pop(message_id, None)
+        # A running timer stays registered until the shared scheduler finishes it.
 
         guild = self.bot.get_guild(guild_id)
         if guild is None:

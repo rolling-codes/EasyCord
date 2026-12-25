@@ -5,7 +5,7 @@ import asyncio
 
 import pytest
 
-from easycord import Bot, Plugin, SlashGroup, task
+from easycord import Bot, Plugin, SlashGroup, on, slash, task
 
 
 async def test_close_cancels_timed_out_guild_sync_before_closing_database() -> None:
@@ -202,4 +202,77 @@ async def test_closing_during_plugin_load_cannot_restart_work(
         assert not bot._background_tasks
         bot.tree.sync.assert_not_awaited()
     finally:
+        await bot.close()
+
+
+async def test_cancelled_removal_waits_for_load_and_deregisters_plugin():
+    bot = Bot(auto_sync=False, db_backend="memory")
+    bot.is_ready = lambda: True
+    started, stopping, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    order = []
+
+    class SlowPlugin(Plugin):
+        async def on_load(self):
+            started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                stopping.set()
+                await release.wait()
+                order.append("load stopped")
+
+        async def on_unload(self):
+            order.append("unloaded")
+
+        @slash(description="Test command")
+        async def cancellation_test(self, ctx):
+            pass
+
+        @on("message")
+        async def receive(self, message):
+            pass
+
+    plugin = SlowPlugin()
+    bot.add_plugin(plugin)
+    await asyncio.wait_for(started.wait(), timeout=1)
+    removal = asyncio.create_task(bot.remove_plugin(plugin))
+    try:
+        await asyncio.wait_for(stopping.wait(), timeout=1)
+        removal.cancel()
+        await asyncio.sleep(0)
+        assert not removal.done()
+        removal.cancel()
+    finally:
+        release.set()
+        try:
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(removal, timeout=1)
+            assert order == ["load stopped", "unloaded"]
+            assert bot.tree.get_command("cancellation_test") is None
+            assert plugin.receive not in bot._event_handlers.get("message", [])
+        finally:
+            await bot.close()
+
+
+async def test_teardown_can_close_bot_from_a_tracked_removal_caller():
+    bot = Bot(auto_sync=False, db_backend="memory")
+    bot.is_ready = lambda: True
+
+    class SelfRemoving(Plugin):
+        async def on_load(self):
+            await bot.remove_plugin(self)
+
+        async def on_unload(self):
+            await bot.close()
+
+    plugin = SelfRemoving()
+    bot.add_plugin(plugin)
+    loading = bot._plugin_load_tasks[id(plugin)]
+    # Shield the load so a bounded test can recover if the two tasks deadlock.
+    try:
+        await asyncio.wait_for(asyncio.shield(loading), timeout=1)
+        assert bot.is_closed()
+    finally:
+        for teardown in list(bot._plugin_teardown_callers):
+            teardown.cancel()
         await bot.close()

@@ -213,8 +213,7 @@ class LocalizationManager:
                 if self._warn_invalid_locale:
                     logger.warning(f"Invalid or unsupported locale: {candidate}")
                 continue
-            chain = self.resolve_chain(candidate)
-            for loc in chain:
+            for loc in build_preferred_locale_chain(candidate):
                 if loc in self._catalogs:
                     return loc
 

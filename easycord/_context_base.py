@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable
 
 import discord
 from discord import app_commands
@@ -170,9 +171,9 @@ class BaseContext:
         if embed is not None:
             msg_kwargs["embed"] = embed
         async with self._response_lock:
-            if not self._response_is_done():
-                await self.interaction.response.send_message(**msg_kwargs)
-                self._responded = True
+            if not self._response_is_done() and await self._acknowledge(
+                self.interaction.response.send_message(**msg_kwargs)
+            ):
                 return
         await self.interaction.followup.send(**msg_kwargs)
 
@@ -206,6 +207,21 @@ class BaseContext:
         is_done = getattr(self.interaction.response, "is_done", None)
         return self._responded or (is_done is not None and is_done() is True)
 
+    async def _acknowledge(self, callback: Awaitable[object]) -> bool:
+        """Return whether the initial callback succeeded, recording remote acknowledgments."""
+        try:
+            await callback
+        except discord.InteractionResponded:
+            pass
+        except discord.HTTPException as exc:
+            if exc.code != 40060:  # Interaction has already been acknowledged.
+                raise
+        else:
+            self._responded = True
+            return True
+        self._responded = True
+        return False
+
     async def defer(self, *, ephemeral: bool = False) -> None:
         """Acknowledge the interaction without sending a visible reply yet.
 
@@ -215,8 +231,9 @@ class BaseContext:
         async with self._response_lock:
             if self._response_is_done():
                 return
-            await self.interaction.response.defer(ephemeral=ephemeral or self._force_ephemeral)
-            self._responded = True
+            await self._acknowledge(
+                self.interaction.response.defer(ephemeral=ephemeral or self._force_ephemeral)
+            )
 
     async def ai(self, prompt: str, *, provider=None, model: str | None = None) -> str:
         """Query the configured AI provider and return response text.

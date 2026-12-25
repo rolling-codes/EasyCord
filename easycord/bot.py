@@ -106,6 +106,7 @@ class Bot(_EventsMixin, _GuildMixin, _PluginsMixin, _CommandsMixin, discord.Clie
         self._plugins: list[Plugin] = []
         self._task_handles: dict[int, list[asyncio.Task]] = {}
         self._plugin_load_tasks: dict[int, asyncio.Task] = {}
+        self._plugin_teardown_callers: dict[asyncio.Task, asyncio.Task | None] = {}
         self._task_statuses: dict[str, dict[str, Any]] = {}
         self._background_tasks: set[asyncio.Task] = set()
         self._webhooks: dict[int, discord.Webhook] = {}
@@ -613,7 +614,9 @@ class Bot(_EventsMixin, _GuildMixin, _PluginsMixin, _CommandsMixin, discord.Clie
         # A framework event handler or plugin task can initiate shutdown itself.
         # Cancelling/awaiting it here would make the task depend on itself.
         current = asyncio.current_task()
-        pending = [task for task in pending if task is not current]
+        # If teardown initiated shutdown, its waiting removal caller also depends on it.
+        teardown_caller = self._plugin_teardown_callers.get(current) if current is not None else None
+        pending = [task for task in pending if task is not current and task is not teardown_caller]
 
         for task in pending:
             if not task.done():

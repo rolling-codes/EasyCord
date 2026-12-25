@@ -103,9 +103,16 @@ keyword while supporting a composer. The additive operations are
   creation, localization, timers, and convenience helpers.
 - Live Discord and cloud provider integrations were not exercised. Fake SDK tests
   verify the adapter contracts used here; they do not certify future SDK changes.
-- Provider timeouts bound the coroutine wait. A synchronous SDK request already
-  running in an executor can continue after fallback; SDK/network deadlines or
-  native async adapters remain a separate improvement.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:c1d6fc59cced190c556052f626bc94392d8082c9ebd6879b7442c9dfd1d09fa0 -->
+
+- The bundled AI adapters use async SDK calls so the orchestrator can cancel a
+  timed-out request before trying the next provider. LiteLLM may use synchronous
+  backends internally, so it also receives the remaining request timeout with
+  retries disabled. Cancellation cannot guarantee that remote inference stops.
+
+<!-- /coderabbit-ai-generated:v1 -->
 - JSON stores coordinate within a store instance. They do not provide a general
   multiprocess transaction guarantee. SQLite cancellation is not proof that an
   already-running write was rolled back.

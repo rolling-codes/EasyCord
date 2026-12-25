@@ -2,11 +2,13 @@
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+import discord
 import pytest
 
-from easycord.context import Context
 from easycord.composer import Composer
+from easycord.context import Context
 from easycord.i18n import LocalizationManager
+from easycord.middleware import catch_errors
 
 
 def interaction(*, done=False):
@@ -40,6 +42,41 @@ async def test_failed_defer_can_be_retried():
         await ctx.defer()
     await ctx.defer()
     assert raw.response.defer.await_count == 2
+
+
+def duplicate_callback():
+    return discord.HTTPException(
+        SimpleNamespace(status=400, reason="Bad Request"),
+        {"code": 40060, "message": "Interaction has already been acknowledged"},
+    )
+
+
+async def test_middleware_completes_defer_when_discords_first_reply_is_lost():
+    raw = interaction()
+    raw.command = None
+    raw.response.defer.side_effect = OSError("reply lost")
+    raw.response.send_message.side_effect = duplicate_callback()
+    ctx = Context(raw)
+
+    await catch_errors("command failed")(ctx, ctx.defer)
+    await ctx.respond("another followup")
+
+    raw.response.send_message.assert_awaited_once()
+    assert [call.kwargs["content"] for call in raw.followup.send.await_args_list] == [
+        "command failed", "another followup",
+    ]
+
+
+async def test_duplicate_defer_records_existing_acknowledgment():
+    raw = interaction()
+    raw.response.defer.side_effect = duplicate_callback()
+    ctx = Context(raw)
+
+    await ctx.defer()
+    await ctx.respond("done")
+
+    raw.response.send_message.assert_not_awaited()
+    raw.followup.send.assert_awaited_once_with(content="done", ephemeral=False)
 
 
 async def test_external_acknowledgment_uses_followup_and_defers_noop():
@@ -99,6 +136,8 @@ def test_system_locale_precedes_default_but_follows_user_and_guild(monkeypatch):
     assert manager.get("hello", locale="fr-FR") == "Bonjour"
     assert manager.get("hello", guild_locale="fr-FR") == "Bonjour"
     assert manager.get("hello", locale="es") == "Hallo"
+    assert manager.auto_detect_locale("es", "fr-FR") == "fr"
+    assert manager.auto_detect_locale("es", "it") == "de"
     assert manager.resolve_chain("es") == ["es", "de-DE", "de", "en-US", "en"]
 
 

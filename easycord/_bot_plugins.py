@@ -160,8 +160,6 @@ class _PluginsMixin(_MixinBase):
 
         Raises ``ValueError`` if the plugin was never added.
         """
-        from .group import SlashGroup
-
         if plugin not in self._plugins:
             raise ValueError(
                 f"{type(plugin).__name__} has not been added to this bot. "
@@ -169,7 +167,32 @@ class _PluginsMixin(_MixinBase):
             )
         self._plugins.remove(plugin)
         load_task = self._plugin_load_tasks.pop(id(plugin), None)
-        if load_task is not None and load_task is not asyncio.current_task():
+        caller = asyncio.current_task()
+        teardown = asyncio.create_task(self._teardown_plugin(plugin, load_task, caller))
+        self._plugin_teardown_callers[teardown] = caller
+        try:
+            cancelled = None
+            while not teardown.done():
+                try:
+                    # asyncio.wait leaves the teardown running if this caller is cancelled.
+                    await asyncio.wait({teardown})
+                except asyncio.CancelledError as exc:
+                    cancelled = exc
+            if cancelled is None:
+                teardown.result()
+            else:
+                if not teardown.cancelled() and (error := teardown.exception()) is not None:
+                    logger.error("Plugin teardown failed during cancellation", exc_info=error)
+                raise cancelled
+        finally:
+            del self._plugin_teardown_callers[teardown]
+
+    async def _teardown_plugin(
+        self, plugin: Plugin, load_task: asyncio.Task | None, caller: asyncio.Task | None,
+    ) -> None:
+        from .group import SlashGroup
+
+        if load_task is not None and load_task is not caller:
             load_task.cancel()
             await asyncio.gather(load_task, return_exceptions=True)
         is_group = isinstance(plugin, SlashGroup)
@@ -241,7 +264,10 @@ class _PluginsMixin(_MixinBase):
                 if event_bus is not None:
                     event_bus.unsubscribe(method._subscription_event, method)
         self.registry.unregister_plugin(getattr(plugin, "_instance_id", str(id(plugin))))
-        for handle in self._task_handles.pop(id(plugin), []):
+        handles = self._task_handles.pop(id(plugin), [])
+        for handle in handles:
+            if handle is caller:
+                continue  # A scheduled plugin task can remove its own plugin.
             handle.cancel()
             try:
                 await handle
@@ -254,6 +280,8 @@ class _PluginsMixin(_MixinBase):
                 status["state"] = "stopped"
         await plugin.on_unload()
         await self.hooks.fire("on_plugin_unload", plugin_name=plugin.name)
+        if caller is not None and caller in handles:
+            caller.cancel()
 
     async def reload_plugin(self, name: str) -> None:
         """Reload a plugin by class name — calls ``on_unload`` then ``on_load`` in-place.
