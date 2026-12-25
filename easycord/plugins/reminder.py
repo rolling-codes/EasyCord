@@ -11,7 +11,7 @@ import discord
 from easycord import Plugin, slash
 from easycord.helpers.channel import SENDABLE_CHANNEL_TYPES, send_safe
 from easycord.server_config import ServerConfigStore
-from ._shared import GuildLockManager, respond_error
+from ._shared import GuildLockManager, respond_error, _schedule_guild_timer, _cancel_guild_timers
 from easycord.plugins.giveaway import _parse_duration  # noqa: F401 — re-exported for tests
 
 if TYPE_CHECKING:
@@ -103,44 +103,17 @@ class ReminderPlugin(Plugin):
                         continue
                     remaining = (fire_at - now).total_seconds()
                     delay = max(remaining, 0.0)
-                    self._schedule(guild_id, reminder_id, delay)
+                    _schedule_guild_timer(
+                        self._tasks, guild_id, reminder_id, delay, self._deliver_reminder,
+                        error_log=(logger, "ReminderPlugin _fire_after failed for reminder %d in guild %d"),
+                        sleep_zero=True,
+                    )
             except Exception:
                 logger.exception("ReminderPlugin on_ready failed for guild %d", guild_id)
 
     async def on_unload(self) -> None:
         """Cancel all in-flight reminder tasks."""
-        for guild_tasks in self._tasks.values():
-            for task in guild_tasks.values():
-                task.cancel()
-        self._tasks.clear()
-
-    # ── Task scheduling ───────────────────────────────────────
-
-    def _schedule(
-        self, guild_id: int, reminder_id: int, seconds: float
-    ) -> asyncio.Task:
-        task = asyncio.create_task(
-            self._fire_after(guild_id, reminder_id, seconds)
-        )
-        self._tasks.setdefault(guild_id, {})[reminder_id] = task
-        return task
-
-    async def _fire_after(
-        self, guild_id: int, reminder_id: int, seconds: float
-    ) -> None:
-        try:
-            await asyncio.sleep(seconds)
-            await self._deliver_reminder(guild_id, reminder_id)
-        except asyncio.CancelledError:
-            pass  # reminder was cancelled or plugin is unloading; nothing more to do
-        except Exception:
-            logger.exception(
-                "ReminderPlugin _fire_after failed for reminder %d in guild %d",
-                reminder_id,
-                guild_id,
-            )
-        finally:
-            self._tasks.get(guild_id, {}).pop(reminder_id, None)
+        _cancel_guild_timers(self._tasks)
 
     async def _deliver_reminder(self, guild_id: int, reminder_id: int) -> None:
         """Load reminder from store, send the message, mark it done."""
@@ -176,8 +149,8 @@ class ReminderPlugin(Plugin):
         if guild is None:
             return
 
-        channel = guild.get_channel(channel_id)
-        if not isinstance(channel, discord.TextChannel):
+        channel = guild.get_channel(channel_id) or guild.get_thread(channel_id)
+        if not isinstance(channel, SENDABLE_CHANNEL_TYPES):
             return
 
         embed = _reminder_embed(target)
@@ -227,7 +200,11 @@ class ReminderPlugin(Plugin):
             cfg.set_other("reminders", data)
             await self._store.save(cfg)
 
-        self._schedule(guild_id, next_id, float(seconds))
+        _schedule_guild_timer(
+            self._tasks, guild_id, next_id, float(seconds), self._deliver_reminder,
+            error_log=(logger, "ReminderPlugin _fire_after failed for reminder %d in guild %d"),
+            sleep_zero=True,
+        )
 
         embed = discord.Embed(
             title="⏰ Reminder set!",

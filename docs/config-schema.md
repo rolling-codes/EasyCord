@@ -2,10 +2,34 @@
 
 EasyCord v5.53+ includes a versioned config schema system that eliminates the
 `cfg.get("enabled", True)` defensive-default pattern. Once a plugin declares a
-`ConfigSchema`, every call to `get_schema()` guarantees all expected keys are
-present and all migrations have been applied.
+`ConfigSchema`, `get_schema()` backfills expected keys and applies migrations
+for configurations at or below that schema version. Configurations written by
+a newer schema are left untouched to avoid damaging data during a downgrade.
 
 ## Declaring a schema
+
+For unversioned settings, initialize and read a section with one operation:
+
+```python
+from easycord.server_config import ServerConfigStore
+
+settings = ServerConfigStore("data/settings")
+# Inside an async command or plugin callback:
+welcome = await settings.get_or_create(guild_id, "welcome", {"enabled": True})
+```
+
+Existing settings are returned without a write. Missing settings are created
+under the store's per-guild lock, so concurrent initialization cannot overwrite
+another caller's settings. An existing empty section is preserved by default;
+`empty_is_missing=True` explicitly requests default initialization for empty
+values too. The existing `PluginConfigManager.get` and `ConfigHelpers` methods
+delegate to this operation with their original policies.
+
+This operation reads or initializes settings. Command authorization and
+field-specific validation remain separate responsibilities. Use the schema
+API below when settings also need versioned migrations and default backfill.
+
+### Versioned settings
 
 ```python
 from easycord.config_schema import ConfigSchema
@@ -37,11 +61,12 @@ class MyPlugin(Plugin):
         return await self.config.get_schema(guild_id, SCHEMA)
 ```
 
-`get_schema` guarantees:
+For supported schema versions, `get_schema` guarantees:
 
 - All keys from `_DEFAULTS` are present (missing ones are backfilled).
 - A `_v` version stamp is maintained automatically.
-- The fast path (section already valid) is a pure read — no lock, no write.
+- The fast path (section already valid) skips writes; reads still use the
+  store's per-guild lock.
 
 ## Schema migrations
 
@@ -92,5 +117,6 @@ It returns `(healed_section, changes)`:
 | Valid section (all keys, correct `_v`) | Returned as-is; `changes == []` |
 | Partial section | Missing keys backfilled; `changes` lists each one |
 | Outdated `_v` | Migrations run step-wise; `_v` updated |
+| Newer `_v` than the declared schema | Preserved without migrations or default backfill |
 
 Unknown keys (live data stored alongside settings) are always preserved.

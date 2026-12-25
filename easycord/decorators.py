@@ -277,6 +277,19 @@ def autocomplete(option_name: str, *, command: str | None = None) -> Callable:
     return decorator
 
 
+def _resolve_slash_guards(func: Callable, **values) -> dict:
+    """Merge explicit guard values with metadata from stacked decorators."""
+    for name, value in values.items():
+        stacked = getattr(func, f"_slash_{name}", value)
+        if name in {"permissions", "bot_permissions", "cooldown"}:
+            values[name] = stacked if value is None else value
+        elif name in {"allowed_contexts", "allowed_installs"}:
+            values[name] = value or stacked
+        else:
+            values[name] = stacked
+    return values
+
+
 def slash(
     name: str | None = None,
     *,
@@ -366,12 +379,13 @@ def slash(
         func._slash_guild_only = guild_only
         func._slash_require_admin = require_admin
         func._slash_ephemeral = ephemeral
-        # Respect values already set by stacked decorators (@cooldown, @require_permissions)
-        func._slash_permissions = permissions if permissions is not None else getattr(func, "_slash_permissions", None)
-        func._slash_bot_permissions = bot_permissions if bot_permissions is not None else getattr(func, "_slash_bot_permissions", None)
-        func._slash_cooldown = cooldown if cooldown is not None else getattr(func, "_slash_cooldown", None)
-        func._slash_cooldown_rate = getattr(func, "_slash_cooldown_rate", 1)
-        func._slash_cooldown_bucket = getattr(func, "_slash_cooldown_bucket", "user")
+        for key, value in _resolve_slash_guards(
+            func, permissions=permissions, bot_permissions=bot_permissions,
+            cooldown=cooldown, cooldown_rate=1, cooldown_bucket="user",
+            premium_required=False, allowed_contexts=allowed_contexts,
+            allowed_installs=allowed_installs,
+        ).items():
+            setattr(func, f"_slash_{key}", value)
         func._slash_autocomplete = autocomplete or {}
         func._slash_autocomplete_handlers = {
             **getattr(func, "_slash_autocomplete_handlers", {}),
@@ -380,9 +394,6 @@ def slash(
         func._slash_aliases = aliases or []
         func._slash_rate_limit = rate_limit
         func._slash_nsfw = nsfw
-        func._slash_allowed_contexts = allowed_contexts or getattr(func, "_slash_allowed_contexts", None)
-        func._slash_allowed_installs = allowed_installs or getattr(func, "_slash_allowed_installs", None)
-        func._slash_premium_required = getattr(func, "_slash_premium_required", False)
         return func
 
     return decorator

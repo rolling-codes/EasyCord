@@ -18,25 +18,25 @@ class ContextHelpers:
     async def respond_error(ctx: Context, title: str, description: str) -> discord.Message:
         """Send error embed response."""
         embed = EmbedBuilder.error(title, description)
-        return await ctx.respond(embed=embed.build())
+        return await ctx.respond(embed=embed)
 
     @staticmethod
     async def respond_success(ctx: Context, title: str, description: str) -> discord.Message:
         """Send success embed response."""
         embed = EmbedBuilder.success(title, description)
-        return await ctx.respond(embed=embed.build())
+        return await ctx.respond(embed=embed)
 
     @staticmethod
     async def respond_info(ctx: Context, title: str, description: str) -> discord.Message:
         """Send info embed response."""
         embed = EmbedBuilder.info(title, description)
-        return await ctx.respond(embed=embed.build())
+        return await ctx.respond(embed=embed)
 
     @staticmethod
     async def respond_warning(ctx: Context, title: str, description: str) -> discord.Message:
         """Send warning embed response."""
         embed = EmbedBuilder.warning(title, description)
-        return await ctx.respond(embed=embed.build())
+        return await ctx.respond(embed=embed)
 
     @staticmethod
     def list_members(ctx: Context, role_filter: str | discord.Role | None = None) -> list[discord.Member]:
@@ -73,22 +73,18 @@ class ContextHelpers:
     @staticmethod
     async def bulk_role_add(ctx: Context, user_ids: list[int], role_id: int) -> dict[int, bool]:
         """Add role to multiple users."""
-        results = {}
-        role = ctx.guild.get_role(role_id) if ctx.guild else None
-        if not role:
-            return {uid: False for uid in user_ids}
-        for user_id in user_ids:
-            try:
-                member = await ctx.guild.fetch_member(user_id)
-                await member.add_roles(role)
-                results[user_id] = True
-            except Exception:
-                results[user_id] = False
-        return results
+        return await ContextHelpers.bulk_role_update(ctx, user_ids, role_id)
 
     @staticmethod
     async def bulk_role_remove(ctx: Context, user_ids: list[int], role_id: int) -> dict[int, bool]:
         """Remove role from multiple users."""
+        return await ContextHelpers.bulk_role_update(ctx, user_ids, role_id, remove=True)
+
+    @staticmethod
+    async def bulk_role_update(
+        ctx: Context, user_ids: list[int], role_id: int, *, remove: bool = False
+    ) -> dict[int, bool]:
+        """Add or remove one role for each user, returning per-user success."""
         results = {}
         role = ctx.guild.get_role(role_id) if ctx.guild else None
         if not role:
@@ -96,7 +92,10 @@ class ContextHelpers:
         for user_id in user_ids:
             try:
                 member = await ctx.guild.fetch_member(user_id)
-                await member.remove_roles(role)
+                if remove:
+                    await member.remove_roles(role)
+                else:
+                    await member.add_roles(role)
                 results[user_id] = True
             except Exception:
                 results[user_id] = False

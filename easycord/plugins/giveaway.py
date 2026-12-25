@@ -13,7 +13,7 @@ import discord
 from easycord import Plugin, slash
 from easycord.helpers.channel import SENDABLE_CHANNEL_TYPES, send_safe
 from easycord.server_config import ServerConfigStore
-from ._shared import GuildLockManager, respond_error
+from ._shared import GuildLockManager, respond_error, _schedule_guild_timer, _cancel_guild_timers
 
 if TYPE_CHECKING:
     from easycord import Context
@@ -92,7 +92,11 @@ class _GiveawayView(discord.ui.View):
             cfg = await self._plugin._store.load(self._guild_id)
             giveaways: dict = cfg.get_other("giveaways", {})
             data: dict | None = giveaways.get(str(self._message_id))
-            if not data or data.get("status") != "active":
+            if (
+                not data
+                or data.get("status") != "active"
+                or datetime.fromisoformat(data["end_time"]) <= datetime.now(timezone.utc)
+            ):
                 await interaction.response.send_message(
                     "This giveaway has already ended.", ephemeral=True
                 )
@@ -144,14 +148,17 @@ class GiveawayPlugin(Plugin):
         self._store = ServerConfigStore(store_path)
         self._locks = GuildLockManager()
         self._timers: dict[int, dict[int, asyncio.Task]] = {}
+        self._restore_generation = 0
 
     async def on_ready(self) -> None:
         """Re-register entry views and resume timers for all active giveaways."""
         store_base = self._store._base
         if not store_base.exists():
             return
-        now = datetime.now(timezone.utc)
+        generation = self._restore_generation
         for path in store_base.glob("*.json"):
+            if generation != self._restore_generation:
+                return
             try:
                 guild_id = int(path.stem)
             except ValueError:
@@ -159,6 +166,8 @@ class GiveawayPlugin(Plugin):
             cfg = await self._store.load(guild_id)
             giveaways: dict = cfg.get_other("giveaways", {})
             for msg_id_str, data in list(giveaways.items()):
+                if generation != self._restore_generation:
+                    return
                 if data.get("status") != "active":
                     continue
                 msg_id = int(msg_id_str)
@@ -168,35 +177,20 @@ class GiveawayPlugin(Plugin):
                     self.bot.add_view(view, message_id=msg_id)
                 except Exception:
                     pass  # entry message may have been deleted; the giveaway timer still resumes
-                remaining = (end_time - now).total_seconds()
-                if remaining > 0:
-                    self._schedule_timer(guild_id, msg_id, remaining)
-                else:
-                    asyncio.create_task(self._end_giveaway(guild_id, msg_id))
+                remaining = (end_time - datetime.now(timezone.utc)).total_seconds()
+                task = _schedule_guild_timer(
+                    self._timers, guild_id, msg_id, max(remaining, 0.0), self._end_giveaway,
+                )
+                if remaining <= 0:
+                    try:
+                        await task
+                    except Exception:
+                        logger.exception("Failed to close overdue giveaway %d in guild %d", msg_id, guild_id)
 
     async def on_unload(self) -> None:
         """Cancel all in-flight giveaway timers."""
-        for guild_timers in self._timers.values():
-            for task in guild_timers.values():
-                task.cancel()
-        self._timers.clear()
-
-    def _schedule_timer(
-        self, guild_id: int, message_id: int, seconds: float
-    ) -> None:
-        task = asyncio.create_task(
-            self._giveaway_timer(guild_id, message_id, seconds)
-        )
-        self._timers.setdefault(guild_id, {})[message_id] = task
-
-    async def _giveaway_timer(
-        self, guild_id: int, message_id: int, seconds: float
-    ) -> None:
-        try:
-            await asyncio.sleep(seconds)
-            await self._end_giveaway(guild_id, message_id)
-        except asyncio.CancelledError:
-            pass  # timer was cancelled (force-ended or plugin unload); nothing more to do
+        self._restore_generation += 1
+        _cancel_guild_timers(self._timers)
 
     async def _end_giveaway(self, guild_id: int, message_id: int) -> None:
         """Pick winners, update the embed, and post the announcement."""
@@ -217,8 +211,8 @@ class GiveawayPlugin(Plugin):
         guild = self.bot.get_guild(guild_id)
         if guild is None:
             return
-        channel = guild.get_channel(data["channel_id"])
-        if not isinstance(channel, discord.TextChannel):
+        channel = guild.get_channel(data["channel_id"]) or guild.get_thread(data["channel_id"])
+        if not isinstance(channel, SENDABLE_CHANNEL_TYPES):
             return
         try:
             message = await channel.fetch_message(message_id)
@@ -324,9 +318,11 @@ class GiveawayPlugin(Plugin):
         view = _GiveawayView(self, guild_id, message_id)
         self.bot.add_view(view, message_id=message_id)
         await message.edit(embed=embed, view=view)
-        self._schedule_timer(guild_id, message_id, float(seconds))
+        _schedule_guild_timer(
+            self._timers, guild_id, message_id, float(seconds), self._end_giveaway,
+        )
 
-    @slash(description="Force-end a giveaway early and pick winners.", guild_only=True)
+    @slash(description="Force-end a giveaway early and pick winners.", guild_only=True, permissions=["manage_guild"])
     async def giveaway_end(self, ctx: Context, message_id: str) -> None:
         """End an active giveaway before its timer expires."""
         try:
@@ -356,7 +352,7 @@ class GiveawayPlugin(Plugin):
         await ctx.respond("Ending the giveaway now…", ephemeral=True)
         await self._end_giveaway(guild_id, msg_id)
 
-    @slash(description="Re-pick winners for an ended giveaway.", guild_only=True)
+    @slash(description="Re-pick winners for an ended giveaway.", guild_only=True, permissions=["manage_guild"])
     async def giveaway_reroll(self, ctx: Context, message_id: str) -> None:
         """Pick new winners from the same entry pool as an ended giveaway."""
         try:

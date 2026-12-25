@@ -47,12 +47,16 @@ class _EventsMixin(_MixinBase):
         """Dispatch a Discord event, also fanning out to registered framework handlers."""
         super().dispatch(event, *args, **kwargs)
         for handler in list(self._event_handlers.get(event, [])):
-            task = asyncio.create_task(handler(*args, **kwargs))
-            background_tasks = getattr(self, "_background_tasks", None)
-            if background_tasks is not None:
-                background_tasks.add(task)
-                task.add_done_callback(background_tasks.discard)
-            task.add_done_callback(self._log_task_exception)
+            self._track_background_task(asyncio.create_task(handler(*args, **kwargs)))
+
+    def _track_background_task(self, task: asyncio.Task) -> asyncio.Task:
+        """Retain framework work until completion and observe its exceptions."""
+        background_tasks = getattr(self, "_background_tasks", None)
+        if background_tasks is not None:
+            background_tasks.add(task)
+            task.add_done_callback(background_tasks.discard)
+        task.add_done_callback(self._log_task_exception)
+        return task
 
     def _log_task_exception(self, task: asyncio.Task) -> None:
         """Log any unhandled exception from a background event handler task."""

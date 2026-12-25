@@ -21,6 +21,7 @@ own locks.
 """
 from __future__ import annotations
 
+from operator import setitem
 from typing import TYPE_CHECKING, Any, Callable
 
 if TYPE_CHECKING:
@@ -120,15 +121,7 @@ class PluginConfigHelper:
         section: str
             Config section (defaults to the plugin name).
         """
-        store = self._require_store()
-        section = self._resolve_section(section)
-
-        def _apply(cfg: ServerConfig) -> None:
-            data = cfg.get_other(section, {})
-            data[key] = value
-            cfg.set_other(section, data)
-
-        await store.mutate(guild_id, _apply)
+        await self._mutate_section(guild_id, lambda data: setitem(data, key, value), section)
 
     async def config_update(
         self,
@@ -147,15 +140,7 @@ class PluginConfigHelper:
         section: str
             Config section (defaults to the plugin name).
         """
-        store = self._require_store()
-        section = self._resolve_section(section)
-
-        def _apply(cfg: ServerConfig) -> None:
-            data = cfg.get_other(section, {})
-            data.update(updates)
-            cfg.set_other(section, data)
-
-        await store.mutate(guild_id, _apply)
+        await self._mutate_section(guild_id, lambda data: data.update(updates), section)
 
     async def config_delete(
         self,
@@ -178,16 +163,7 @@ class PluginConfigHelper:
         -------
         The deleted value, or ``None`` if it was not present.
         """
-        store = self._require_store()
-        section = self._resolve_section(section)
-
-        def _apply(cfg: ServerConfig) -> Any:
-            data = cfg.get_other(section, {})
-            deleted = data.pop(key, None)
-            cfg.set_other(section, data)
-            return deleted
-
-        return await store.mutate(guild_id, _apply)
+        return await self._mutate_section(guild_id, lambda data: data.pop(key, None), section)
 
     async def config_mutate(
         self,
@@ -223,16 +199,7 @@ class PluginConfigHelper:
 
             count = await plugin.config_mutate(guild_id, add_member)
         """
-        store = self._require_store()
-        section = self._resolve_section(section)
-
-        def _apply(cfg: ServerConfig) -> Any:
-            data = cfg.get_other(section, {})
-            result = fn(data)
-            cfg.set_other(section, data)
-            return result
-
-        return await store.mutate(guild_id, _apply)
+        return await self._mutate_section(guild_id, fn, section)
 
     async def config_clear(
         self,
@@ -255,3 +222,21 @@ class PluginConfigHelper:
             cfg.set_other(section, {})
 
         await store.mutate(guild_id, _apply)
+
+    async def _mutate_section(
+        self,
+        guild_id: int,
+        fn: Callable[[dict[str, Any]], Any],
+        section: str | None,
+    ) -> Any:
+        """Apply a section edit inside the existing store's lock domain."""
+        store = self._require_store()
+        section = self._resolve_section(section)
+
+        def _apply(cfg: ServerConfig) -> Any:
+            data = cfg.get_other(section, {})
+            result = fn(data)
+            cfg.set_other(section, data)
+            return result
+
+        return await store.mutate(guild_id, _apply)

@@ -1,10 +1,12 @@
 """Abstract and concrete AI provider implementations."""
 from __future__ import annotations
 
-import asyncio
 import os
 from abc import ABC, abstractmethod
-from typing import Optional, Protocol, runtime_checkable
+from collections.abc import Awaitable, Callable
+from time import monotonic
+from typing import Any, Optional, Protocol, runtime_checkable
+
 
 @runtime_checkable
 class AIProviderProtocol(Protocol):
@@ -29,8 +31,38 @@ class AIProvider(ABC):
     async def query(self, prompt: str) -> str:
         """Send prompt to AI, return response text."""
 
+    async def _run_query(self, request: Callable[[], Awaitable[Any]]) -> Any:
+        """Initialize the SDK lazily and await its cancellation-aware request."""
+        self._init_client()
+        return await request()
 
-class AnthropicProvider(AIProvider):
+
+class _APIKeyProvider(AIProvider):
+    """Shared key resolution for providers requiring an API key."""
+
+    ENV_KEY: str
+
+    def __init__(self, api_key: str | None, model: str) -> None:
+        resolved_key = api_key or os.getenv(self.ENV_KEY)
+        if not resolved_key:
+            raise ValueError(f"{self.ENV_KEY} env var or api_key param required")
+        super().__init__(resolved_key, model)
+
+
+class _ChatCompletionProvider(_APIKeyProvider):
+    """Shared OpenAI-style chat completion request and response contract."""
+
+    async def query(self, prompt: str) -> str:
+        completion = await self._run_query(
+            lambda: self._client.chat.completions.create(
+                model=self._model,
+                messages=[{"role": "user", "content": prompt}],
+            ),
+        )
+        return completion.choices[0].message.content
+
+
+class AnthropicProvider(_APIKeyProvider):
     """Claude API via Anthropic SDK."""
 
     DEFAULT_MODEL = "claude-sonnet-4-6"
@@ -41,26 +73,20 @@ class AnthropicProvider(AIProvider):
         api_key: Optional[str] = None,
         model: str = DEFAULT_MODEL,
     ) -> None:
-        resolved_key = api_key or os.getenv(self.ENV_KEY)
-        if not resolved_key:
-            raise ValueError(f"{self.ENV_KEY} env var or api_key param required")
-        super().__init__(resolved_key, model)
+        super().__init__(api_key, model)
 
     def _init_client(self) -> None:
         if self._client is None:
             try:
-                from anthropic import Anthropic
+                from anthropic import AsyncAnthropic
             except ImportError:
                 raise ImportError(
                     "anthropic package required. Install with: pip install anthropic"
                 )
-            self._client = Anthropic(api_key=self._api_key)
+            self._client = AsyncAnthropic(api_key=self._api_key)
 
     async def query(self, prompt: str) -> str:
-        self._init_client()
-        loop = asyncio.get_running_loop()
-        message = await loop.run_in_executor(
-            None,
+        message = await self._run_query(
             lambda: self._client.messages.create(
                 model=self._model,
                 max_tokens=1024,
@@ -70,7 +96,7 @@ class AnthropicProvider(AIProvider):
         return message.content[0].text
 
 
-class OpenAIProvider(AIProvider):
+class OpenAIProvider(_ChatCompletionProvider):
     """ChatGPT API via OpenAI SDK."""
 
     DEFAULT_MODEL = "gpt-4o"
@@ -81,35 +107,20 @@ class OpenAIProvider(AIProvider):
         api_key: Optional[str] = None,
         model: str = DEFAULT_MODEL,
     ) -> None:
-        resolved_key = api_key or os.getenv(self.ENV_KEY)
-        if not resolved_key:
-            raise ValueError(f"{self.ENV_KEY} env var or api_key param required")
-        super().__init__(resolved_key, model)
+        super().__init__(api_key, model)
 
     def _init_client(self) -> None:
         if self._client is None:
             try:
-                from openai import OpenAI
+                from openai import AsyncOpenAI
             except ImportError:
                 raise ImportError(
                     "openai package required. Install with: pip install openai"
                 )
-            self._client = OpenAI(api_key=self._api_key)
-
-    async def query(self, prompt: str) -> str:
-        self._init_client()
-        loop = asyncio.get_running_loop()
-        completion = await loop.run_in_executor(
-            None,
-            lambda: self._client.chat.completions.create(
-                model=self._model,
-                messages=[{"role": "user", "content": prompt}],
-            ),
-        )
-        return completion.choices[0].message.content
+            self._client = AsyncOpenAI(api_key=self._api_key)
 
 
-class GeminiProvider(AIProvider):
+class GeminiProvider(_APIKeyProvider):
     """Google Gemini API via google-generativeai SDK."""
 
     DEFAULT_MODEL = "gemini-1.5-flash"
@@ -120,10 +131,7 @@ class GeminiProvider(AIProvider):
         api_key: Optional[str] = None,
         model: str = DEFAULT_MODEL,
     ) -> None:
-        resolved_key = api_key or os.getenv(self.ENV_KEY)
-        if not resolved_key:
-            raise ValueError(f"{self.ENV_KEY} env var or api_key param required")
-        super().__init__(resolved_key, model)
+        super().__init__(api_key, model)
 
     def _init_client(self) -> None:
         if self._client is None:
@@ -138,11 +146,8 @@ class GeminiProvider(AIProvider):
             self._client = genai.GenerativeModel(self._model)
 
     async def query(self, prompt: str) -> str:
-        self._init_client()
-        loop = asyncio.get_running_loop()
-        response = await loop.run_in_executor(
-            None,
-            lambda: self._client.generate_content(prompt),
+        response = await self._run_query(
+            lambda: self._client.generate_content_async(prompt),
         )
         return response.text
 
@@ -168,13 +173,10 @@ class OllamaProvider(AIProvider):
                 raise ImportError(
                     "ollama package required. Install with: pip install ollama"
                 )
-            self._client = ollama
+            self._client = ollama.AsyncClient()
 
     async def query(self, prompt: str) -> str:
-        self._init_client()
-        loop = asyncio.get_running_loop()
-        response = await loop.run_in_executor(
-            None,
+        response = await self._run_query(
             lambda: self._client.chat(
                 model=self._model,
                 messages=[{"role": "user", "content": prompt}],
@@ -183,7 +185,7 @@ class OllamaProvider(AIProvider):
         return response["message"]["content"]
 
 
-class MistralProvider(AIProvider):
+class MistralProvider(_APIKeyProvider):
     """Mistral API via mistralai SDK."""
 
     DEFAULT_MODEL = "mistral-large-latest"
@@ -194,26 +196,20 @@ class MistralProvider(AIProvider):
         api_key: Optional[str] = None,
         model: str = DEFAULT_MODEL,
     ) -> None:
-        resolved_key = api_key or os.getenv(self.ENV_KEY)
-        if not resolved_key:
-            raise ValueError(f"{self.ENV_KEY} env var or api_key param required")
-        super().__init__(resolved_key, model)
+        super().__init__(api_key, model)
 
     def _init_client(self) -> None:
         if self._client is None:
             try:
-                from mistralai.client import MistralClient  # pyright: ignore[reportMissingImports]
+                from mistralai.async_client import MistralAsyncClient  # pyright: ignore[reportMissingImports]
             except ImportError:
                 raise ImportError(
                     "mistralai package required. Install with: pip install mistralai"
                 )
-            self._client = MistralClient(api_key=self._api_key)
+            self._client = MistralAsyncClient(api_key=self._api_key)
 
     async def query(self, prompt: str) -> str:
-        self._init_client()
-        loop = asyncio.get_running_loop()
-        message = await loop.run_in_executor(
-            None,
+        message = await self._run_query(
             lambda: self._client.chat(
                 model=self._model,
                 messages=[{"role": "user", "content": prompt}],
@@ -222,7 +218,7 @@ class MistralProvider(AIProvider):
         return message.choices[0].message.content
 
 
-class GroqProvider(AIProvider):
+class GroqProvider(_ChatCompletionProvider):
     """Groq API via groq SDK."""
 
     DEFAULT_MODEL = "mixtral-8x7b-32768"
@@ -233,35 +229,20 @@ class GroqProvider(AIProvider):
         api_key: Optional[str] = None,
         model: str = DEFAULT_MODEL,
     ) -> None:
-        resolved_key = api_key or os.getenv(self.ENV_KEY)
-        if not resolved_key:
-            raise ValueError(f"{self.ENV_KEY} env var or api_key param required")
-        super().__init__(resolved_key, model)
+        super().__init__(api_key, model)
 
     def _init_client(self) -> None:
         if self._client is None:
             try:
-                from groq import Groq  # pyright: ignore[reportMissingImports]
+                from groq import AsyncGroq  # pyright: ignore[reportMissingImports]
             except ImportError:
                 raise ImportError(
                     "groq package required. Install with: pip install groq"
                 )
-            self._client = Groq(api_key=self._api_key)
-
-    async def query(self, prompt: str) -> str:
-        self._init_client()
-        loop = asyncio.get_running_loop()
-        completion = await loop.run_in_executor(
-            None,
-            lambda: self._client.chat.completions.create(
-                model=self._model,
-                messages=[{"role": "user", "content": prompt}],
-            ),
-        )
-        return completion.choices[0].message.content
+            self._client = AsyncGroq(api_key=self._api_key)
 
 
-class HuggingFaceProvider(AIProvider):
+class HuggingFaceProvider(_APIKeyProvider):
     """Hugging Face Inference API."""
 
     DEFAULT_MODEL = "meta-llama/Llama-2-70b-chat-hf"
@@ -272,36 +253,30 @@ class HuggingFaceProvider(AIProvider):
         api_key: Optional[str] = None,
         model: str = DEFAULT_MODEL,
     ) -> None:
-        resolved_key = api_key or os.getenv(self.ENV_KEY)
-        if not resolved_key:
-            raise ValueError(f"{self.ENV_KEY} env var or api_key param required")
-        super().__init__(resolved_key, model)
+        super().__init__(api_key, model)
 
     def _init_client(self) -> None:
         if self._client is None:
             try:
-                from huggingface_hub import InferenceClient
+                from huggingface_hub import AsyncInferenceClient
             except ImportError:
                 raise ImportError(
                     "huggingface-hub package required. "
                     "Install with: pip install huggingface-hub"
                 )
-            self._client = InferenceClient(
+            self._client = AsyncInferenceClient(
                 model=self._model,
                 token=self._api_key,
             )
 
     async def query(self, prompt: str) -> str:
-        self._init_client()
-        loop = asyncio.get_running_loop()
-        response = await loop.run_in_executor(
-            None,
+        response = await self._run_query(
             lambda: self._client.text_generation(prompt, max_new_tokens=1024),
         )
         return response
 
 
-class TogetherAIProvider(AIProvider):
+class TogetherAIProvider(_APIKeyProvider):
     """Together.ai open-source model hosting."""
 
     DEFAULT_MODEL = "meta-llama/Llama-2-70b-chat-hf"
@@ -312,10 +287,7 @@ class TogetherAIProvider(AIProvider):
         api_key: Optional[str] = None,
         model: str = DEFAULT_MODEL,
     ) -> None:
-        resolved_key = api_key or os.getenv(self.ENV_KEY)
-        if not resolved_key:
-            raise ValueError(f"{self.ENV_KEY} env var or api_key param required")
-        super().__init__(resolved_key, model)
+        super().__init__(api_key, model)
 
     def _init_client(self) -> None:
         if self._client is None:
@@ -329,20 +301,21 @@ class TogetherAIProvider(AIProvider):
             self._client = together
 
     async def query(self, prompt: str) -> str:
-        self._init_client()
-        loop = asyncio.get_running_loop()
-        response = await loop.run_in_executor(
-            None,
-            lambda: self._client.Complete.create(
+        response = await self._run_query(
+            lambda: self._client.AsyncComplete.create(
                 model=self._model,
                 prompt=prompt,
                 max_tokens=1024,
+                stop=[],
+                temperature=0.7,
+                top_p=0.7,
+                top_k=50,
             ),
         )
-        return response["output"]["choices"][0]["text"]
+        return response.choices[0].text
 
 
-class LiteLLMProvider(AIProvider):
+class LiteLLMProvider(_APIKeyProvider):
     """LiteLLM proxy for 100+ models."""
 
     DEFAULT_MODEL = "gpt-3.5-turbo"
@@ -353,30 +326,37 @@ class LiteLLMProvider(AIProvider):
         api_key: Optional[str] = None,
         model: str = DEFAULT_MODEL,
     ) -> None:
-        resolved_key = api_key or os.getenv(self.ENV_KEY)
-        if not resolved_key:
-            raise ValueError(f"{self.ENV_KEY} env var or api_key param required")
-        super().__init__(resolved_key, model)
+        super().__init__(api_key, model)
 
     def _init_client(self) -> None:
         if self._client is None:
             try:
-                from litellm import completion  # pyright: ignore[reportMissingImports]
+                from litellm import acompletion  # pyright: ignore[reportMissingImports]
             except ImportError:
                 raise ImportError(
                     "litellm package required. Install with: pip install litellm"
                 )
-            self._client = completion
+            self._client = acompletion
 
     async def query(self, prompt: str) -> str:
-        self._init_client()
-        loop = asyncio.get_running_loop()
-        response = await loop.run_in_executor(
-            None,
-            lambda: self._client(
+        from easycord.orchestrator import _provider_deadline
+
+        async def request():
+            # LiteLLM can still dispatch synchronous backends inside acompletion.
+            # Pass the remaining budget to the SDK and disable its internal retries.
+            deadline = _provider_deadline.get()
+            options = {}
+            if deadline is not None:
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("Provider request deadline expired")
+                options = {"timeout": remaining, "num_retries": 0}
+            return await self._client(
                 model=self._model,
                 api_key=self._api_key,
                 messages=[{"role": "user", "content": prompt}],
-            ),
-        )
+                **options,
+            )
+
+        response = await self._run_query(request)
         return response["choices"][0]["message"]["content"]

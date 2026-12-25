@@ -60,11 +60,16 @@ def build_slash_callback(
             _check = getattr(bot, "is_plugin_enabled", None)
             if _registry is not None and _check is not None:
                 _cmd = command_name or func.__name__
+                _interaction_command = getattr(interaction, "command", None)
+                if _interaction_command is not None:
+                    _qualified_name = getattr(_interaction_command, "qualified_name", None)
+                    if isinstance(_qualified_name, str):
+                        _cmd = _qualified_name
                 # Registry keys are scoped: "global:<name>" for global commands,
                 # "guild:<id>:<name>" for guild-restricted ones.
                 _entry = (
-                    _registry.slash_commands.get(f"global:{_cmd}")
-                    or _registry.slash_commands.get(f"guild:{ctx.guild.id}:{_cmd}")
+                    _registry.slash_commands.get(f"guild:{ctx.guild.id}:{_cmd}")
+                    or _registry.slash_commands.get(f"global:{_cmd}")
                 )
                 if _entry and _entry.source:
                     # entry.source stores _instance_id; resolve to plugin.name
@@ -84,7 +89,7 @@ def build_slash_callback(
                         return
 
         async def invoke() -> None:
-            if guild_only and not ctx.guild:
+            if not ctx.guild and (guild_only or effective_permissions or bot_permissions):
                 await ctx.respond(
                     ctx.t(
                         "errors.guild_only",
@@ -94,15 +99,6 @@ def build_slash_callback(
                 )
                 return
             if effective_permissions:
-                if not ctx.guild:
-                    await ctx.respond(
-                        ctx.t(
-                            "errors.guild_only",
-                            default="This command can only be used inside a server.",
-                        ),
-                        ephemeral=True,
-                    )
-                    return
                 member = ctx.guild.get_member(ctx.user.id)
                 if not member:
                     await ctx.respond(
@@ -133,15 +129,6 @@ def build_slash_callback(
                 # command that calls a privileged API (member.kick(), etc.) fails
                 # fast with a clear message instead of executing and raising
                 # Forbidden partway through. Distinct from the user check above.
-                if not ctx.guild:
-                    await ctx.respond(
-                        ctx.t(
-                            "errors.guild_only",
-                            default="This command can only be used inside a server.",
-                        ),
-                        ephemeral=True,
-                    )
-                    return
                 bot_perms = ctx.bot_permissions
                 missing_bot = [
                     p for p in bot_permissions if not getattr(bot_perms, p, False)

@@ -9,7 +9,6 @@ import json
 import keyword
 import os
 from pathlib import Path
-import re
 import shlex
 import sys
 import textwrap
@@ -28,6 +27,8 @@ from .formatters import (
 from .plugin_creator import (
     PluginScaffoldOptions,
     check_plugin_project,
+    class_name as _plugin_class_name,
+    module_name as _plugin_module_name,
     create_plugin_scaffold,
     discover_plugins,
 )
@@ -51,19 +52,11 @@ _PROJECT_TEMPLATE_DESCRIPTIONS = {
 
 
 def _class_name(name: str) -> str:
-    parts = re.split(r"[^0-9A-Za-z]+", name)
-    cleaned = "".join(part[:1].upper() + part[1:] for part in parts if part)
-    if not cleaned or cleaned[0].isdigit():
-        cleaned = f"Plugin{cleaned}"
-    return cleaned
+    return _plugin_class_name(name, suffix="")
 
 
 def _module_name(name: str) -> str:
-    lowered = re.sub(r"[^0-9A-Za-z]+", "_", name).strip("_").lower()
-    if not lowered:
-        return "plugin"
-    if lowered[0].isdigit():
-        lowered = f"plugin_{lowered}"
+    lowered = _plugin_module_name(name)
     if keyword.iskeyword(lowered):
         lowered = f"plugin_{lowered}"
     renamed = lowered

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable
 
 import discord
 from discord import app_commands
@@ -24,6 +25,7 @@ class BaseContext:
         self.interaction = interaction
         self._responded = False
         self._force_ephemeral = False
+        self._response_lock = asyncio.Lock()
 
     # ── Read-only properties ──────────────────────────────────
 
@@ -168,11 +170,12 @@ class BaseContext:
             msg_kwargs["content"] = content
         if embed is not None:
             msg_kwargs["embed"] = embed
-        if not self._responded:
-            self._responded = True
-            await self.interaction.response.send_message(**msg_kwargs)
-        else:
-            await self.interaction.followup.send(**msg_kwargs)
+        async with self._response_lock:
+            if not self._response_is_done() and await self._acknowledge(
+                self.interaction.response.send_message(**msg_kwargs)
+            ):
+                return
+        await self.interaction.followup.send(**msg_kwargs)
 
     async def send(
         self,
@@ -199,16 +202,38 @@ class BaseContext:
             **kwargs,
         )
 
+    def _response_is_done(self) -> bool:
+        """Honor acknowledgments made through either Context or Discord directly."""
+        is_done = getattr(self.interaction.response, "is_done", None)
+        return self._responded or (is_done is not None and is_done() is True)
+
+    async def _acknowledge(self, callback: Awaitable[object]) -> bool:
+        """Return whether the initial callback succeeded, recording remote acknowledgments."""
+        try:
+            await callback
+        except discord.InteractionResponded:
+            pass
+        except discord.HTTPException as exc:
+            if exc.code != 40060:  # Interaction has already been acknowledged.
+                raise
+        else:
+            self._responded = True
+            return True
+        self._responded = True
+        return False
+
     async def defer(self, *, ephemeral: bool = False) -> None:
         """Acknowledge the interaction without sending a visible reply yet.
 
         Use this at the start of commands that take more than 3 seconds, then
         call ``respond()`` when you're ready. Has no effect if already responded.
         """
-        if self._responded:
-            return
-        self._responded = True
-        await self.interaction.response.defer(ephemeral=ephemeral)
+        async with self._response_lock:
+            if self._response_is_done():
+                return
+            await self._acknowledge(
+                self.interaction.response.defer(ephemeral=ephemeral or self._force_ephemeral)
+            )
 
     async def ai(self, prompt: str, *, provider=None, model: str | None = None) -> str:
         """Query the configured AI provider and return response text.
@@ -378,16 +403,21 @@ class BaseContext:
 
     async def edit_response(
         self,
-        content: str | None = None,
+        content: str | None = discord.utils.MISSING,
         *,
-        embed: discord.Embed | None = None,
+        embed: discord.Embed | None = discord.utils.MISSING,
         **kwargs,
     ) -> None:
         """Edit the bot's original response to this interaction.
 
         Useful for "Loading…" patterns — defer, do work, then edit in the result.
+        Omitted fields are preserved; pass ``None`` explicitly to clear a field.
         """
-        await self.interaction.edit_original_response(content=content, embed=embed, **kwargs)
+        if content is not discord.utils.MISSING:
+            kwargs["content"] = content
+        if embed is not discord.utils.MISSING:
+            kwargs["embed"] = embed
+        await self.interaction.edit_original_response(**kwargs)
 
     # ── Member lookup ─────────────────────────────────────────
 

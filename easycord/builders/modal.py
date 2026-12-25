@@ -19,7 +19,7 @@ class ModalBuilder:
 
     def __init__(self) -> None:
         self._title: str | None = None
-        self._fields: list[dict] = []
+        self._fields: list[tuple[str, dict]] = []
 
     def title(self, text: str) -> ModalBuilder:
         self._title = text
@@ -33,19 +33,14 @@ class ModalBuilder:
         placeholder: str | None = None,
         required: bool = True,
     ) -> ModalBuilder:
-        entry: dict = {"key": key, "label": label, "required": required}
+        entry: dict = {"label": label, "required": required}
         if placeholder is not None:
             entry["placeholder"] = placeholder
-        self._fields.append(entry)
+        self._fields.append((key, entry))
         return self
 
     async def send(self, ctx) -> dict[str, str] | None:
         if self._title is None:
             raise ValueError("ModalBuilder requires a title")
-        kwargs: dict = {}
-        for f in self._fields:
-            field_cfg: dict = {"label": f["label"], "required": f["required"]}
-            if "placeholder" in f:
-                field_cfg["placeholder"] = f["placeholder"]
-            kwargs[f["key"]] = field_cfg
+        kwargs = {key: config.copy() for key, config in self._fields}
         return await ctx.ask_form(self._title, **kwargs)

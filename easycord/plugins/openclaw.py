@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import copy
 import uuid
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -287,12 +286,13 @@ class OpenClawPlugin(Plugin):
             source = self.orchestrator.tools
         if source is None:
             return ToolRegistry(), []
-        sandbox = ToolRegistry()
+        selected: set[str] = set()
         blocked: list[str] = []
         allowed_names = set(self.allowed_tools)
         max_rank = self._safety_rank(self.max_safety)
 
-        for name, tool in getattr(source, "_tools", {}).items():
+        for tool in source.list_available(ctx):
+            name = tool.name
             if allowed_names and name not in allowed_names:
                 continue
             if tool.safety is ToolSafety.RESTRICTED:
@@ -301,24 +301,8 @@ class OpenClawPlugin(Plugin):
                 continue
             if self._safety_rank(tool.safety) > max_rank:
                 continue
-            if tool.safety is ToolSafety.CONTROLLED:
-                allowed, _ = await source.can_execute(ctx, name)
-                if not allowed:
-                    continue
-            sandbox.register(
-                name=name,
-                func=tool.func,
-                description=tool.description,
-                safety=tool.safety,
-                parameters=copy.deepcopy(tool.parameters),
-                require_guild=tool.require_guild,
-                require_admin=tool.require_admin,
-                allowed_roles=list(tool.allowed_roles),
-                allowed_users=list(tool.allowed_users),
-                timeout_ms=tool.timeout_ms,
-                rate_limit=tool.rate_limit,
-            )
-        return sandbox, blocked
+            selected.add(name)
+        return source._subset(selected), blocked
 
     async def _load_history(self, guild_id: int) -> list[dict[str, Any]]:
         cfg = await self.config.get(guild_id, _HISTORY_KEY, {"tasks": []})

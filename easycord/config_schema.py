@@ -83,18 +83,20 @@ class ConfigSchema:
             result["_v"] = self._version
             return result, changes
 
-        # --- work on a shallow copy so the caller's dict is untouched -----------
-        result = dict(section)
+        # Migrations may edit nested containers in place, including before
+        # raising an exception. Keep those edits isolated from the caller.
+        result = copy.deepcopy(section)
 
         # --- migrations ---------------------------------------------------------
         current_v = result.get("_v")
-        if current_v is None:
+        if "_v" not in result:
             current_v = 1  # pre-schema; treat as version 1
             if self._version > 1:
                 changes.append("no _v stamp — treating as pre-schema v1")
-        elif not isinstance(current_v, int):
+        elif type(current_v) is not int:
             changes.append(f"invalid _v stamp ({current_v!r}) — resetting to v1")
             current_v = 1
+            result["_v"] = current_v
         elif current_v > self._version:
             logger.warning(
                 "ConfigSchema %r: section _v=%d is ahead of schema version=%d — leaving unchanged",
@@ -115,6 +117,7 @@ class ConfigSchema:
                     )
                 v += 1
             result["_v"] = self._version
+            changes.append(f"updated _v stamp to {self._version}")
 
         # --- backfill missing default keys (unknown keys preserved) -------------
         for k, default_val in self._defaults.items():

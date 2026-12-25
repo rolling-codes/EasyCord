@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Iterable
+from typing import TYPE_CHECKING, Callable, Coroutine, Iterable, Any
 
 import discord
 
@@ -180,3 +181,49 @@ class GuildLockManager:
             for gid, _ in candidates[:remove_count]:
                 del self._registry[gid]
                 del self._created[gid]
+
+
+_GuildTasks = dict[int, dict[int, asyncio.Task]]
+
+
+def _schedule_guild_timer(
+    tasks: _GuildTasks, guild_id: int, item_id: int, seconds: float,
+    callback: Callable[[int, int], Coroutine[Any, Any, None]], *,
+    error_log: tuple[logging.Logger, str] | None = None, sleep_zero: bool = False,
+) -> asyncio.Task:
+    """Reuse a pending timer and clean up only its own registration.
+
+    Callbacks normally propagate failures. ``error_log`` opts into logged
+    failures, and ``sleep_zero`` preserves reminder's initial scheduling yield.
+    """
+    existing = tasks.get(guild_id, {}).get(item_id)
+    if existing is not None and not existing.done():
+        return existing
+
+    async def run() -> None:
+        try:
+            if seconds > 0 or sleep_zero:
+                await asyncio.sleep(seconds)
+            await callback(guild_id, item_id)
+        except asyncio.CancelledError:
+            return
+        except Exception:
+            if error_log is None:
+                raise
+            error_log[0].exception(error_log[1], item_id, guild_id)
+        finally:
+            guild_tasks = tasks.get(guild_id, {})
+            if guild_tasks.get(item_id) is asyncio.current_task():
+                guild_tasks.pop(item_id, None)
+
+    task = asyncio.create_task(run())
+    tasks.setdefault(guild_id, {})[item_id] = task
+    return task
+
+
+def _cancel_guild_timers(tasks: _GuildTasks) -> None:
+    """Cancel registered timers and clear the existing map in place."""
+    for guild_tasks in tasks.values():
+        for task in guild_tasks.values():
+            task.cancel()
+    tasks.clear()

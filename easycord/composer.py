@@ -226,7 +226,7 @@ class Composer:
 
     def catch_errors(
         self,
-        message: str = "Something went wrong. Please try again.",
+        message: str | None = None,
     ) -> Composer:
         """Add the built-in error-handler middleware."""
         self._middleware.append(_mw.catch_errors(message))
@@ -234,13 +234,13 @@ class Composer:
 
     def admin_only(
         self,
-        message: str = "This command requires administrator permissions.",
+        message: str | None = None,
     ) -> Composer:
         """Add the built-in administrator-only guard."""
         self._middleware.append(_mw.admin_only(message))
         return self
 
-    def allowed_roles(self, *role_ids: int, message: str = "You don't have the required role to use this command.") -> Composer:
+    def allowed_roles(self, *role_ids: int, message: str | None = None) -> Composer:
         """Add the built-in role-allowlist guard."""
         self._middleware.append(_mw.allowed_roles(*role_ids, message=message))
         return self
@@ -248,7 +248,7 @@ class Composer:
     def channel_only(
         self,
         *channel_ids: int,
-        message: str = "This command cannot be used in this channel.",
+        message: str | None = None,
     ) -> Composer:
         """Add the built-in channel-allowlist guard."""
         self._middleware.append(_mw.channel_only(*channel_ids, message=message))

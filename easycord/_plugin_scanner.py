@@ -40,6 +40,7 @@ def scan_plugin_methods(
     plugin_name = getattr(plugin, "_instance_id", str(id(plugin)))
     methods = iter_methods(plugin)
     standalone_autocomplete = _collect_standalone_autocomplete(methods)
+    group_guild_id = getattr(plugin, "_group_guild", None) if parent is not None else None
 
     for _, method in methods:
         if getattr(method, "_is_slash", False):
@@ -49,25 +50,23 @@ def scan_plugin_methods(
                 plugin_name=plugin_name,
                 standalone_autocomplete=standalone_autocomplete,
                 parent=parent,
+                group_guild_id=group_guild_id,
             )
         if getattr(method, "_is_command_error", False):
             bot._command_error_handlers[method._command_error_for] = method
         if getattr(method, "_is_event", False):
             bot._event_handlers.setdefault(method._event_name, []).append(method)
-        if getattr(method, "_is_user_command", False):
-            _register_context_menu(
-                bot,
-                method,
-                plugin_name=plugin_name,
-                menu_type=discord.AppCommandType.user,
-            )
-        if getattr(method, "_is_message_command", False):
-            _register_context_menu(
-                bot,
-                method,
-                plugin_name=plugin_name,
-                menu_type=discord.AppCommandType.message,
-            )
+        for flag, menu_type in (
+            ("_is_user_command", discord.AppCommandType.user),
+            ("_is_message_command", discord.AppCommandType.message),
+        ):
+            if getattr(method, flag, False):
+                _register_context_menu(
+                    bot,
+                    method,
+                    plugin_name=plugin_name,
+                    menu_type=menu_type,
+                )
         if getattr(method, "_is_component", False):
             custom_id = method._component_id
             if getattr(method, "_component_scoped", True):
@@ -109,6 +108,7 @@ def _register_slash_methods(
     plugin_name: str,
     standalone_autocomplete: dict[str, dict[str, Callable]],
     parent,
+    group_guild_id: int | None = None,
 ) -> None:
     slash_name = cast(str, getattr(method, "_slash_name"))
     autocomplete_handlers = {
@@ -122,7 +122,7 @@ def _register_slash_methods(
             method,
             name=command_name,
             description=getattr(method, "_slash_desc"),
-            guild_id=getattr(method, "_slash_guild"),
+            guild_id=group_guild_id if parent is not None else getattr(method, "_slash_guild"),
             guild_only=getattr(method, "_slash_guild_only", False),
             require_admin=getattr(method, "_slash_require_admin", False),
             ephemeral=getattr(method, "_slash_ephemeral", False),

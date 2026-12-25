@@ -118,6 +118,7 @@ def register_slash(
     """Register a callable as a slash command."""
     _validate_command(name, description, func=func, choices=choices)
     guild = discord.Object(id=guild_id) if guild_id else None
+    registry_name = f"{parent.qualified_name} {name}" if parent is not None else name
     callback = callback_builder(
         func,
         guild_only=guild_only,
@@ -131,6 +132,9 @@ def register_slash(
         premium_required=premium_required,
         command_name=name,
     )
+    descriptions = getattr(func, "__discord_app_commands_param_description__", None)
+    if descriptions:
+        app_commands.describe(**descriptions)(callback)
     autocomplete_handlers: dict[str, Callable] = {
         **(autocomplete or {}),
         **getattr(func, "_slash_autocomplete_handlers", {}),
@@ -149,7 +153,7 @@ def register_slash(
         _register_autocomplete_handler(
             bot,
             cmd,
-            name=name,
+            name=registry_name,
             param_name=param_name,
             handler=handler,
             source_plugin=source_plugin,
@@ -160,7 +164,6 @@ def register_slash(
         parent.add_command(cmd)
     else:
         bot.tree.add_command(cmd, guild=guild)
-    registry_name = f"{parent.name} {name}" if parent is not None else name
     bot.registry.register_slash_command(
         registry_name,
         func,
@@ -344,7 +347,10 @@ def autocomplete_options(interaction: discord.Interaction) -> dict[str, object]:
             pass
     data = getattr(interaction, "data", None) or {}
     options: dict[str, object] = {}
-    for item in data.get("options", []):
+    pending = list(data.get("options", []))
+    while pending:
+        item = pending.pop()
         if "name" in item and "value" in item:
             options[item["name"]] = item["value"]
+        pending.extend(item.get("options", []))
     return options

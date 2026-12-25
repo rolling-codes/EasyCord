@@ -133,6 +133,15 @@ class ToolRegistry:
             self._allowlist.discard(name)
             self._denylist.add(name)
 
+    def _subset(self, names: set[str]) -> ToolRegistry:
+        """Create a narrowed view sharing tool policies and execution quotas."""
+        subset = ToolRegistry()
+        subset._tools = {name: tool for name, tool in self._tools.items() if name in names}
+        subset._allowlist = self._allowlist
+        subset._denylist = self._denylist
+        subset._limiter = self._limiter
+        return subset
+
     def _can_execute_sync(self, ctx: Context, tool_name: str) -> tuple[bool, Optional[str]]:
         """Permission checks that don't require async (no rate limit)."""
         if tool_name not in self._tools:
